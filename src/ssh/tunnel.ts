@@ -194,11 +194,12 @@ export async function openSshTunnel(config: SshConfig, signal: AbortSignal): Pro
   const close = () => {
     resources.closing = true;
     closing ??= Promise.resolve().then(async () => {
+      const listener = server;
+      const listenerClosed = listener ? new Promise<void>((resolve) => listener.close(() => resolve())) : undefined;
       for (const socket of resources.sockets) socket.destroy();
       for (const channel of resources.channels) channel.destroy();
       client.destroy();
-      const listener = server;
-      if (listener) await new Promise<void>((resolve) => listener.close(() => resolve()));
+      await listenerClosed;
       unsubscribe?.();
     });
     return closing;

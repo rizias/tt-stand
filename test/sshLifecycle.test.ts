@@ -77,15 +77,17 @@ test.each(phases.flatMap((phase) => [true, false].map((abort) => ({ phase, abort
 test('незавершённая аутентификация SOCKS не блокирует close', async () => {
   const tunnel = await openSshTunnel(bridge.config, new AbortController().signal);
   const socket = connect(tunnel.proxyPort, tunnel.proxyHost);
+  socket.on('error', () => undefined);
   try {
     await once(socket, 'connect');
     socket.write(Buffer.from([5, 1, 0]));
     const [reply] = await once(socket, 'data');
     expect(reply).toEqual(Buffer.from([5, 255]));
     const idle = connect(tunnel.proxyPort, tunnel.proxyHost);
+    idle.on('error', () => undefined);
     try {
       await once(idle, 'connect');
-      const closed = once(idle, 'close');
+      const closed = new Promise<void>((resolve) => idle.once('close', () => resolve()));
       await Promise.all([tunnel.close(), tunnel.close(), closed]);
     } finally {
       idle.destroy();
