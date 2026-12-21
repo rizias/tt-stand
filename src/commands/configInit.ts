@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { validateProfileName } from '../configValues.ts';
 import { atomicWriteFile, createFileExclusive, withFileLockAsync } from '../lock.ts';
+import { buildCredentialsTemplate } from '../credentialsDoc.ts';
 import { ToolError } from '../errors.ts';
 import { buildProfileTemplate, defaultCredentialsFilePath } from '../profile.ts';
 import { profilesDirectory } from '../profiles.ts';
@@ -70,13 +71,19 @@ async function initializeProfile(rootPath: string, force: boolean, requestedProf
   mkdirSync(profileDirectory, { recursive: true });
 
   if (writeRoot) {
-    writeOverwritable(rootPath, `${JSON.stringify({ defaultProfile: profileName }, null, 2)}\n`, rootExists || force);
+    writeOverwritable(rootPath, `${JSON.stringify({ defaultProfile: profileName }, null, 2)}\n`, rootExists);
   }
-  writeOverwritable(profilePath, buildProfileTemplate(profileDirectory), profileExists || force);
+  writeOverwritable(profilePath, buildProfileTemplate(profileDirectory), profileExists);
 
-  const credentialsExisted = existsSync(credentialsPath);
-  if (!credentialsExisted) {
-    createFileExclusive(credentialsPath, '');
+  let credentialsCreated = false;
+  if (!existsSync(credentialsPath)) {
+    if (!createFileExclusive(credentialsPath, buildCredentialsTemplate(), 0o600)) {
+      throw new ToolError(
+        'config_exists',
+        `Файл учётных данных ${credentialsPath} создан другим процессом во время выполнения команды — не изменён.`,
+      );
+    }
+    credentialsCreated = true;
   }
 
   return initResponse(
@@ -87,9 +94,13 @@ async function initializeProfile(rootPath: string, force: boolean, requestedProf
       credentialsPath,
       changed: true,
       overwritten: (rootExists && writeRoot) || profileExists,
-      credentialsCreated: !credentialsExisted,
+      credentialsCreated,
     },
-    `Впишите доступ в ${credentialsPath}, затем проверьте его командой tt-stand env.`,
+    `Задайте connections.grafana.baseUrl в ${profilePath}, впишите в ${credentialsPath} JSON v2 ` +
+      '({"schemaVersion":2,"connections":{"grafana":{"kind":"basic","login":"...","password":"..."}}} или ' +
+      '{"schemaVersion":2,"connections":{"grafana":{"kind":"token","token":"..."}}}), проверьте настройки командой ' +
+      'tt-stand config --json, источники командой tt-stand datasources и доступ командой ' +
+      'tt-stand logs fields --field kubernetes.pod_namespace --start -1h --end now.',
   );
 }
 

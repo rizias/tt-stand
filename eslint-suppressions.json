@@ -34,24 +34,9 @@
       "count": 2
     }
   },
-  "src/commands/logsEcho.ts": {
-    "@stylistic/max-len": {
-      "count": 1
-    }
-  },
-  "src/datasource.ts": {
-    "@stylistic/max-len": {
-      "count": 1
-    }
-  },
   "src/errors.ts": {
     "@stylistic/max-len": {
       "count": 6
-    }
-  },
-  "src/grafana.ts": {
-    "@stylistic/max-len": {
-      "count": 2
     }
   },
   "src/grafanaTransport.ts": {
@@ -91,7 +76,7 @@
   },
   "src/scope.ts": {
     "@stylistic/max-len": {
-      "count": 3
+      "count": 1
     }
   },
   "src/skills/updater.ts": {
@@ -100,11 +85,6 @@
     }
   },
   "src/skills/updaterState.ts": {
-    "@stylistic/max-len": {
-      "count": 1
-    }
-  },
-  "test/datasource.test.ts": {
     "@stylistic/max-len": {
       "count": 1
     }

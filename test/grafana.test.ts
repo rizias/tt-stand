@@ -11,6 +11,7 @@ const credentials = {
 
 const datasource = {
   uid: 'test-uid',
+  publicUid: 'test-uid',
   name: 'тестовый источник',
   type: 'victoriametrics-logs-datasource',
   candidates: [],

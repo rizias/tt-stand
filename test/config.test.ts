@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { test } from 'vitest';
@@ -170,7 +170,10 @@ test('config init создаёт корневой файл, профиль defau
 
     const data = response.data as { credentialsPath: string; credentialsCreated: boolean };
     assert.equal(data.credentialsCreated, true);
-    assert.equal(readFileSync(data.credentialsPath, 'utf8'), '');
+    assert.deepEqual(JSON.parse(readFileSync(data.credentialsPath, 'utf8')), { schemaVersion: 2, connections: {} });
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(data.credentialsPath).mode & 0o777, 0o600);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

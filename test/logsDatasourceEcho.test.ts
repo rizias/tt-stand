@@ -67,15 +67,43 @@ for (const [subcommand, extra] of [
   });
 }
 
-test('env: эхо называет тип и идентификатор источника', async () => {
+test('env: несколько источников логов дают datasource_ambiguous; --datasource-uid решает выбор', async () => {
   const { dir, config } = installation({});
   const restore = stub([LOGS, { ...LOGS, uid: 'logs-second', name: 'Логи-2' }]);
   try {
-    const response = await runEnv(await buildLogsContext(values({}, config)));
+    await assert.rejects(
+      () => buildLogsContext(values({}, config)).then(runEnv),
+      (cause: unknown) => {
+        assert.ok(cause instanceof ToolError);
+        const response = failureResponse(cause, 'env');
+        assert.equal(response.errorClass, 'datasource_ambiguous');
+        const echo = response.echo as unknown as Record<string, unknown>;
+        assert.equal(Array.isArray(echo.datasourceCandidates), true);
+        assert.equal((echo.datasourceCandidates as unknown[]).length, 2);
+        return true;
+      },
+    );
+    const chosen = await runEnv(await buildLogsContext(values({ 'datasource-uid': 'logs-second' }, config)));
+    const echo = chosen.echo as unknown as Record<string, unknown>;
+    assert.equal(echo.datasourceUid, 'logs-second');
+    assert.equal(echo.datasourceType, null);
+  } finally {
+    restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('флаг --datasource-uid перекрывает grafana.datasourceUid из профиля', async () => {
+  const { dir, config } = installation({ datasourceUid: 'logs-profile' });
+  const restore = stub([]);
+  try {
+    const response = await dispatchLogs(
+      'query',
+      values({ query: '*', ...PERIOD, 'datasource-uid': 'logs-flag' }, config),
+    );
     const echo = response.echo as unknown as Record<string, unknown>;
-    assert.equal(echo.datasourceType, 'victoriametrics-logs-datasource');
-    assert.equal(echo.datasourceUid, 'logs-auto');
-    assert.match(String(echo.datasourceNote), /Логи, Логи-2/u);
+    assert.equal(echo.datasourceUid, 'logs-flag');
+    assert.equal(echo.datasourceType, null);
   } finally {
     restore();
     rmSync(dir, { recursive: true, force: true });

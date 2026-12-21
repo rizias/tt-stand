@@ -6,12 +6,12 @@ import {
   resolvedNamespace,
   summarizeLabelled,
 } from '../environment.ts';
-import { ToolError } from '../errors.ts';
+import { ArgumentError, ToolError } from '../errors.ts';
 import { type Datasource, fieldValueNames, GrafanaClient } from '../grafana.ts';
 import { parseHttpRecord } from '../http.ts';
 import { ECHO_CONSTANTS, ResponseBuilder, type ToolResponse } from '../response.ts';
 import { matchesScope, type NamespaceScope, scopeExtraFilter } from '../scope.ts';
-import { datasourceEcho, fieldValuesWithEcho } from './logsEcho.ts';
+import { datasourceEcho, fieldValuesWithEcho, transportEcho } from './logsEcho.ts';
 
 export interface LogsContext {
   client: GrafanaClient;
@@ -22,7 +22,7 @@ export interface LogsContext {
 
 export function buildSearchQuery(values: string[]): string {
   if (values.length === 0) {
-    throw new ToolError('bad_request', 'Не передано ни одного искомого значения.');
+    throw new ArgumentError('Не передано ни одного искомого значения.');
   }
   const terms = values.map((value) => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
   return terms.length === 1 ? (terms[0] as string) : `(${terms.join(' OR ')})`;
@@ -77,17 +77,20 @@ async function queryWithEcho(
       ...datasourceEcho(context.datasource),
       profile: context.profile,
       namespaceScope: context.namespaceScope,
+      ...cause.echo,
     });
     const partial = error.partialPayload as { records?: unknown[]; unparsableLines?: number } | undefined;
     if (error.errorClass === 'timeout_client' && Array.isArray(partial?.records)) {
+      const partialRecords = partial.records as QueryResult['records'];
       return {
         result: {
-          records: partial.records as QueryResult['records'],
+          records: partialRecords,
           unparsableLines: partial.unparsableLines ?? 0,
-          hitLimit: false,
+          hitLimit: options.limit !== null && partialRecords.length >= options.limit,
           aborted: true,
           abortReason: error.message,
           bodyMissing: false,
+          meta: cause.echo.logsTransport ? (cause.echo as unknown as QueryResult['meta']) : undefined,
         },
         timeoutError: error,
       };
@@ -98,6 +101,7 @@ async function queryWithEcho(
 
 function addResultReasons(builder: ResponseBuilder, result: QueryResult): void {
   if (result.hitLimit) builder.addReason('truncatedByLimit');
+  if (result.dsQueryCapped) builder.addReason('dsQueryDefaultMaxLines');
   if (result.unparsableLines > 0) builder.addReason('unparsableLines');
   if (result.aborted) builder.addReason('streamAborted');
   if (result.bodyMissing) builder.addReason('bodyMissing');
@@ -116,6 +120,7 @@ async function resolveIngressNamespaces(
     const namespaceResult = await context.client.fieldValues(context.datasource, namespaceParams);
     return { namespaces: fieldValueNames(namespaceResult.values), unavailableSources };
   } catch (cause) {
+    if (cause instanceof ToolError && cause.errorClass === 'output_write_failed') throw cause;
     builder.addReason('namespaceCatalogUnavailable');
     unavailableSources.push(`каталог namespace: ${(cause as Error).message}`);
     return { namespaces: [], unavailableSources };
@@ -155,12 +160,13 @@ export async function runLogsQuery(context: LogsContext, options: RunOptions): P
       command: options.command,
       query: options.query,
       queryFile: options.queryFile ?? null,
-      request: GrafanaClient.describeRequest('select/logsql/query', params),
+      request: result.meta?.request ?? GrafanaClient.describeRequest('select/logsql/query', params),
       start: options.start,
       end: options.end,
       limit: options.limit,
       limitNote: options.limit === null ? ECHO_CONSTANTS.noLimit : 'лимит задан пользователем',
       ...datasourceEcho(context.datasource),
+      ...transportEcho(result.meta),
       recordsReturned: kept.length,
       hitLimit: result.hitLimit,
       unparsableLines: result.unparsableLines,
@@ -240,12 +246,13 @@ export async function runFieldValues(
       command: 'logs fields',
       query: options.query ?? '*',
       queryFile: options.queryFile ?? null,
-      request: GrafanaClient.describeRequest('select/logsql/field_values', params),
+      request: result.meta?.request ?? GrafanaClient.describeRequest('select/logsql/field_values', params),
       start: options.start,
       end: options.end,
       limit: options.limit,
       limitNote: options.limit === null ? ECHO_CONSTANTS.noLimit : 'лимит задан пользователем',
       ...datasourceEcho(context.datasource),
+      ...transportEcho(result.meta),
       recordsReturned: result.values.length,
       hitLimit,
       unparsableLines: 0,

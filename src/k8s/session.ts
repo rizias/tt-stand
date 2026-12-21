@@ -1,3 +1,6 @@
+import { Headers } from 'undici';
+import type { SshConfig } from '../ssh/tunnel.ts';
+import { SshHttpSession } from '../ssh/http.ts';
 import http from 'node:http';
 import https from 'node:https';
 import { KubeConfig } from '@kubernetes/client-node';
@@ -53,6 +56,7 @@ function safeErrorBody(
   statusText: string,
   options: https.RequestOptions,
   user: ReturnType<KubeConfig['getCurrentUser']>,
+  passphrase?: string,
 ): string | null {
   const headers = Object.entries(options.headers ?? {})
     .filter(([name]) => /authorization|token|secret|api.?key|password/iu.test(name))
@@ -61,19 +65,44 @@ function safeErrorBody(
     ...credentialTexts(user?.token),
     ...credentialTexts(user?.password),
     ...credentialTexts(user?.keyData),
+    ...credentialTexts(passphrase),
     ...credentialTexts(options.auth),
+    ...credentialTexts(options.auth ? Buffer.from(options.auth).toString('base64') : null),
     ...credentialTexts(options.key),
     ...credentialTexts(options.pfx),
     ...credentialTexts(options.passphrase),
     ...headers,
   ];
   const responseText = `${statusText}\n${body}`;
+  const decodedText = responseText
+    .replace(/\\u([0-9a-fA-F]{4})/gu, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\([\\/"])/gu, '$1');
   return secrets.some((secret) => {
+    if (secret.length === 0) return false;
     const jsonEscaped = JSON.stringify(secret).slice(1, -1);
-    return secret.length > 0 && (responseText.includes(secret) || responseText.includes(jsonEscaped));
+    const uriEncoded = encodeURIComponent(secret);
+    return (
+      responseText.includes(secret) ||
+      responseText.includes(jsonEscaped) ||
+      responseText.includes(uriEncoded) ||
+      decodedText.includes(secret)
+    );
   })
     ? null
     : body;
+}
+
+function sshHeaders(options: https.RequestOptions) {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(options.headers ?? {})) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) for (const item of value) headers.append(name, item);
+    else headers.set(name, String(value));
+  }
+  if (options.auth && !headers.has('Authorization')) {
+    headers.set('Authorization', `Basic ${Buffer.from(options.auth).toString('base64')}`);
+  }
+  return headers;
 }
 
 interface HttpResult {
@@ -83,6 +112,7 @@ interface HttpResult {
 export interface K8sSessionLike {
   readonly metadata: K8sMetadata;
   readonly lastRequest: string | null;
+  close?(): Promise<void>;
   getJson(path: string): Promise<unknown>;
   getText(path: string): Promise<string>;
 }
@@ -92,8 +122,11 @@ export class K8sSession implements K8sSessionLike {
   lastRequest: string | null = null;
   private readonly kubeConfig: KubeConfig;
   private readonly server: string;
+  private readonly lifetime = new AbortController();
+  private readonly transport?: SshHttpSession;
+  private readonly passphrase?: string;
 
-  constructor(configured: string | null, contextName: string | null = null) {
+  constructor(configured: string | null, contextName: string | null = null, ssh?: SshConfig) {
     const resolved = resolveKubeconfig(configured);
     const kubeConfig = new KubeConfig();
     try {
@@ -123,6 +156,13 @@ export class K8sSession implements K8sSessionLike {
         `В kubeconfig ${resolved.path} у контекста «${requestedContext}» не найден его кластер.`,
       );
     }
+    if (ssh && cluster.proxyUrl) {
+      throw new ToolError('config_invalid', 'Нельзя одновременно задать proxy-url кластера Kubernetes и ssh.');
+    }
+    if (ssh) {
+      this.transport = new SshHttpSession(ssh);
+      this.passphrase = ssh.passphrase;
+    }
     this.kubeConfig = kubeConfig;
     this.server = cluster.server.replace(/\/+$/, '');
     this.metadata = {
@@ -133,6 +173,11 @@ export class K8sSession implements K8sSessionLike {
       cluster: context.cluster,
       defaultNamespace: context.namespace ?? 'default',
     };
+  }
+
+  async close() {
+    this.lifetime.abort(new ToolError('stream_aborted', 'Запрос Kubernetes отменён.'));
+    await this.transport?.close();
   }
 
   async getJson(path: string): Promise<unknown> {
@@ -151,8 +196,12 @@ export class K8sSession implements K8sSessionLike {
   private async request(path: string, accept: string): Promise<HttpResult> {
     this.lastRequest = `GET ${path}`;
     const url = new URL(path, `${this.server}/`);
+    if (url.protocol === 'http:' && !this.kubeConfig.getCurrentCluster()?.skipTLSVerify) {
+      throw new ToolError('k8s_upstream_error', 'Не удалось применить учётные данные kubeconfig.');
+    }
     const options: https.RequestOptions = {
       method: 'GET',
+      signal: this.lifetime.signal,
       protocol: url.protocol,
       hostname: url.hostname,
       port: url.port || undefined,
@@ -164,6 +213,7 @@ export class K8sSession implements K8sSessionLike {
     } catch {
       throw new ToolError('k8s_upstream_error', 'Не удалось применить учётные данные kubeconfig.');
     }
+    if (this.transport) return this.sshRequest(this.transport, url, options);
     const currentUser = this.kubeConfig.getCurrentUser();
 
     return await new Promise<HttpResult>((resolve, reject) => {
@@ -196,5 +246,36 @@ export class K8sSession implements K8sSessionLike {
       });
       request.end();
     });
+  }
+
+  private async sshRequest(transport: SshHttpSession, url: URL, options: https.RequestOptions): Promise<HttpResult> {
+    const { ca, cert, key, pfx, passphrase, servername, rejectUnauthorized, ciphers } = options;
+    const init = { headers: sshHeaders(options), signal: this.lifetime.signal, redirect: 'manual' } as const;
+    const sent = await transport.send(url, init, {
+      ca,
+      cert,
+      key,
+      pfx,
+      passphrase,
+      servername,
+      rejectUnauthorized,
+      ciphers,
+    });
+    const { response, signal } = sent;
+    try {
+      const body = await response.text();
+      if (!response.ok) {
+        const { status, statusText } = response;
+        const safe = safeErrorBody(body, statusText, options, this.kubeConfig.getCurrentUser(), this.passphrase);
+        throw new K8sHttpError(status, statusText, body, safe);
+      }
+      return { body };
+    } catch (cause) {
+      if (cause instanceof K8sHttpError) throw cause;
+      signal.throwIfAborted();
+      throw new ToolError('k8s_upstream_error', 'Чтение ответа Kubernetes через SSH прервано.');
+    } finally {
+      await sent.release();
+    }
   }
 }

@@ -68,11 +68,11 @@ test('некорректный список источников не отраж
   }
 });
 
-test('несколько подходящих источников метрик — берётся первый, остальные названы с типами', async () => {
+test('несколько источников метрик: единственный isDefault выбирается независимо от порядка', async () => {
   const restore = stubJson([
-    { uid: 'a', name: 'первый', type: 'prometheus' },
-    { uid: 'b', name: 'второй', type: 'victoriametrics-metrics-datasource' },
-    { uid: 'c', name: 'третий', type: 'victoriametrics-logs-datasource' },
+    { uid: 'a', name: 'первый', type: 'prometheus', isDefault: false },
+    { uid: 'b', name: 'второй', type: 'victoriametrics-metrics-datasource', isDefault: true },
+    { uid: 'c', name: 'третий', type: 'victoriametrics-logs-datasource', isDefault: false },
   ]);
   try {
     const resolved = await resolveDatasource(
@@ -81,14 +81,42 @@ test('несколько подходящих источников метрик 
       METRICS_DATASOURCE_TYPES,
       'grafana.metricsDatasourceUid',
     );
-    assert.equal(resolved.uid, 'a');
-    assert.equal(resolved.type, 'prometheus');
+    assert.equal(resolved.uid, 'b');
+    assert.equal(resolved.type, 'victoriametrics-metrics-datasource');
+    assert.equal(resolved.selectedByDefault, true);
     assert.deepEqual(resolved.candidates, [
-      { uid: 'a', name: 'первый', type: 'prometheus' },
-      { uid: 'b', name: 'второй', type: 'victoriametrics-metrics-datasource' },
+      { uid: 'a', name: 'первый', type: 'prometheus', isDefault: false },
+      { uid: 'b', name: 'второй', type: 'victoriametrics-metrics-datasource', isDefault: true },
     ]);
   } finally {
     restore();
+  }
+});
+
+test('несколько источников метрик без единственного isDefault дают datasource_ambiguous', async () => {
+  for (const list of [
+    [
+      { uid: 'a', name: 'первый', type: 'prometheus', isDefault: false },
+      { uid: 'b', name: 'второй', type: 'victoriametrics-metrics-datasource', isDefault: false },
+    ],
+    [
+      { uid: 'a', name: 'первый', type: 'prometheus', isDefault: true },
+      { uid: 'b', name: 'второй', type: 'victoriametrics-metrics-datasource', isDefault: true },
+    ],
+  ]) {
+    const restore = stubJson(list);
+    try {
+      await assert.rejects(
+        () => resolveDatasource(transport(), null, METRICS_DATASOURCE_TYPES, 'grafana.metricsDatasourceUid'),
+        (error: Error & { errorClass?: string; message: string; echo?: Record<string, unknown> }) =>
+          error.errorClass === 'datasource_ambiguous' &&
+          error.message.includes('grafana.metricsDatasourceUid') &&
+          Array.isArray(error.echo?.datasourceCandidates) &&
+          error.echo.datasourceCandidates.length === 2,
+      );
+    } finally {
+      restore();
+    }
   }
 });
 
@@ -112,9 +140,50 @@ test('подходящего источника логов нет — текст
   try {
     await assert.rejects(
       () => resolveDatasource(transport(), null, LOGS_DATASOURCE_TYPES, 'grafana.datasourceUid'),
-      (error: Error & { message: string }) =>
-        error.message ===
-        'Среди источников данных Grafana нет ни одного с типом victoriametrics-logs-datasource. Укажите источник явно: grafana.datasourceUid в файле конфигурации.',
+      (error: Error & { errorClass?: string; message: string }) =>
+        error.errorClass === 'datasource_not_found' &&
+        error.message.includes('victoriametrics-logs-datasource') &&
+        error.message.includes('grafana.datasourceUid'),
+    );
+  } finally {
+    restore();
+  }
+});
+
+test('несколько источников логов без явного выбора дают datasource_ambiguous независимо от isDefault', async () => {
+  const restore = stubJson([
+    { uid: 'short', name: 'Краткий', type: 'victoriametrics-logs-datasource', isDefault: true },
+    { uid: 'main', name: 'Основной', type: 'victoriametrics-logs-datasource', isDefault: false },
+  ]);
+  try {
+    await assert.rejects(
+      () => resolveDatasource(transport(), null, LOGS_DATASOURCE_TYPES, 'grafana.datasourceUid'),
+      (error: Error & { errorClass?: string; message: string; echo?: Record<string, unknown> }) => {
+        assert.equal(error.errorClass, 'datasource_ambiguous');
+        assert.match(error.message, /--datasource-uid/);
+        assert.match(error.message, /grafana\.datasourceUid/);
+        assert.deepEqual(error.echo?.datasourceCandidates, [
+          { uid: 'short', name: 'Краткий', type: 'victoriametrics-logs-datasource', isDefault: true },
+          { uid: 'main', name: 'Основной', type: 'victoriametrics-logs-datasource', isDefault: false },
+        ]);
+        return true;
+      },
+    );
+  } finally {
+    restore();
+  }
+});
+
+test('некорректный uid у второго кандидата логов даёт upstream_error вместо выбора', async () => {
+  const restore = stubJson([
+    { uid: 'ok', name: 'Нормальный', type: 'victoriametrics-logs-datasource', isDefault: false },
+    { uid: '.', name: 'Битый', type: 'victoriametrics-logs-datasource', isDefault: false },
+  ]);
+  try {
+    await assert.rejects(
+      () => resolveDatasource(transport(), null, LOGS_DATASOURCE_TYPES, 'grafana.datasourceUid'),
+      (error: Error & { errorClass?: string; message: string }) =>
+        error.errorClass === 'upstream_error' && error.message.includes('Битый'),
     );
   } finally {
     restore();
@@ -209,6 +278,74 @@ test('список источников JSON не того вида — тело
       (error: Error & { errorClass?: string; message: string }) =>
         error.errorClass === 'upstream_error' && error.message.includes(raw),
     );
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('маскирование секрета в publicUid не искажает рабочий транспортный uid', async () => {
+  const restore = stubJson([{ uid: 'devops', name: 'Ops Logs', type: 'victoriametrics-logs-datasource' }]);
+  try {
+    const secured = new GrafanaTransport({
+      credentials: { kind: 'basic', login: 'ops', password: 'synthetic-password', baseUrl: credentials.baseUrl },
+      timeoutSeconds: 5,
+    });
+    const resolved = await resolveDatasource(secured, null, LOGS_DATASOURCE_TYPES, 'grafana.datasourceUid');
+    assert.equal(resolved.uid, 'devops');
+    assert.equal(resolved.publicUid, 'dev[скрыто]');
+    assert.ok(!resolved.publicUid.includes('ops'));
+  } finally {
+    restore();
+  }
+});
+
+test('safeDiagnostic скрывает JSON-экранированные секреты в теле ошибки', () => {
+  const secret = 'pass"word\\tail';
+  const secured = new GrafanaTransport({
+    credentials: { kind: 'basic', login: 'user', password: secret, baseUrl: credentials.baseUrl },
+    timeoutSeconds: 5,
+  });
+  const escaped = JSON.stringify({ error: secret });
+  const diag = secured.safeDiagnostic(escaped);
+  assert.ok(!diag.includes('word'));
+  assert.ok(!diag.includes(JSON.stringify(secret).slice(1, -1)));
+});
+
+test('safeDiagnostic скрывает секретные query-параметры в baseUrl и сохраняет фазу setup в observe', async () => {
+  const secret = 'synthetic-query-token';
+  const secured = new GrafanaTransport({
+    credentials: {
+      kind: 'basic',
+      login: 'datasources',
+      password: 'synthetic-password',
+      baseUrl: `https://grafana.example.invalid/?token=${secret}`,
+    },
+    timeoutSeconds: 5,
+  });
+  const diag = secured.safeDiagnostic(`fetch failed for https://grafana.example.invalid/?token=${secret}`);
+  assert.ok(!diag.includes(secret));
+
+  const seen: Array<{ path: string; phase?: string }> = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json([])) as unknown as typeof fetch;
+  try {
+    const traced = new GrafanaTransport({
+      credentials: {
+        kind: 'basic',
+        login: 'datasources',
+        password: 'synthetic-password',
+        baseUrl: credentials.baseUrl,
+      },
+      timeoutSeconds: 5,
+      observer: (start) => {
+        seen.push({ path: start.path, phase: start.phase });
+        return () => undefined;
+      },
+    });
+    const sent = await traced.sendOk('GET', `${credentials.baseUrl}/api/datasources`, null);
+    sent.done();
+    assert.equal(seen[0]?.phase, 'setup');
+    assert.ok(!seen[0]?.path.includes('datasources'));
   } finally {
     globalThis.fetch = original;
   }

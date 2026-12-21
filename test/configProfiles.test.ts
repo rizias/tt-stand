@@ -218,6 +218,23 @@ test('справка называет флаг --profile и переменную
   assert.match(result.stdout, /TT_STAND_PROFILE/);
 });
 
+test('недопустимый --profile команды config init идёт в stderr или в JSON с классом config_invalid', async () => {
+  const home = workspace();
+  try {
+    const args = ['config', 'init', '--profile', '..'];
+    const plain = await tt(args, homeEnv(home));
+    assert.equal(plain.code, 1);
+    assert.equal(plain.stdout, '');
+    assert.match(plain.stderr, /--profile/);
+    const json = await tt([...args, '--json'], homeEnv(home));
+    assert.equal(json.code, 1);
+    assert.equal(json.stderr, '');
+    assert.equal(JSON.parse(json.stdout).errorClass, 'config_invalid');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('неизвестное имя профиля даёт profile_missing', async () => {
   const sandbox = workspace();
   const home = join(sandbox, 'home');
@@ -232,10 +249,12 @@ test('неизвестное имя профиля даёт profile_missing', as
   }
 });
 
-test('флага для передачи логина, пароля или токена не существует', async () => {
-  const result = await tt(['logs', 'query', '--query', '*', '--start', '-1h', '--end', 'now', '--password', 'секрет']);
-  const parsed = JSON.parse(result.stdout) as { errorClass: string };
-  assert.equal(parsed.errorClass, 'bad_request');
+test('ошибка неизвестного флага скрывает секрет, --json после разделителя не меняет формат', async () => {
+  const result = await tt(['logs', 'query', '--password', 'секрет', '--', '--json']);
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /--help/);
+  assert.doesNotMatch(result.stderr, /секрет/);
 });
 
 test('config исключает userinfo из старого URL, сохраняя профиль', async () => {
@@ -313,16 +332,44 @@ test('удалённый config use возвращает bad_request и сохр
   writeFileSync(root, content);
   try {
     for (const args of [[], ['--config', root], [`--config=${root}`]]) {
-      const result = await tt(['config', 'use', 'second', ...args], homeEnv(home));
+      const result = await tt(['config', 'use', 'second', ...args, '--json'], homeEnv(home));
       assert.equal(result.code, 1, result.stdout);
       assert.equal(JSON.parse(result.stdout).errorClass, 'bad_request');
       assert.equal(readFileSync(root, 'utf8'), content);
       assert.equal(resolveActiveProfile(root, null).name, 'first');
     }
     const missingRoot = join(directory, 'missing.json');
-    const missing = await tt(['config', 'use', 'second', '--config', missingRoot], homeEnv(home));
+    const missing = await tt(['config', 'use', 'second', '--config', missingRoot, '--json'], homeEnv(home));
     assert.equal(JSON.parse(missing.stdout).errorClass, 'bad_request');
     assert.ok(!existsSync(missingRoot));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('config --json на пустой установке без предупреждений и config init --human с hint', async () => {
+  const home = workspace();
+  try {
+    const empty = await tt(['config', '--json'], homeEnv(home));
+    assert.equal(empty.code, 0, empty.stdout + empty.stderr);
+    const parsed = JSON.parse(empty.stdout) as { data: { warnings: unknown[] }; summary: { warningCount: number } };
+    assert.deepEqual(parsed.data.warnings, []);
+    assert.equal(parsed.summary.warningCount, 0);
+
+    const initialized = await tt(['config', 'init', '--human'], homeEnv(home));
+    assert.equal(initialized.code, 0, initialized.stdout + initialized.stderr);
+    assert.match(initialized.stdout, /Подсказка:/u);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('datasources CLI отклоняет позиционный аргумент и сообщает ignoredFlags', async () => {
+  const home = workspace();
+  try {
+    const extra = await tt(['datasources', 'extra', '--json'], homeEnv(home));
+    assert.equal(extra.code, 1);
+    assert.equal(JSON.parse(extra.stdout).errorClass, 'bad_request');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

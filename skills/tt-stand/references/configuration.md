@@ -54,17 +54,22 @@ tt-stand config init
 Порядок для того, кто устройством профилей не пользовался:
 
 1. `tt-stand config init` — создаёт корневой `config.json` и профиль `default`
-   с пустым файлом `~/.tt-stand/profiles/default/credentials.json`.
+   с пустым каркасом версии 2 в `~/.tt-stand/profiles/default/credentials.json` (права `0600` на POSIX).
 2. Открыть `~/.tt-stand/profiles/default/profile.json` и вписать адрес Grafana полем
-   `grafana.baseUrl`: генератор его не заполняет, а без него команды логов и метрик
-   отвечают `profile_incomplete`.
+   `connections.grafana.baseUrl` (в старой схеме v1 — `grafana.baseUrl`): генератор его
+   не заполняет, а без него команды логов и метрик отвечают `profile_incomplete`.
 3. Открыть указанный в ответе файл `credentials.json` и вписать доступ к Grafana
-   от руки: логин с паролем либо токен.
+   от руки в `connections.grafana`: логин с паролем
+   (`{"schemaVersion":2,"connections":{"grafana":{"kind":"basic","login":"...","password":"..."}}}`)
+   либо токен (`{"schemaVersion":2,"connections":{"grafana":{"kind":"token","token":"..."}}}`).
+   Для совместимости со старыми установками файлы `credentials.json` версии 1 тоже принимаются.
 4. Проверить состояние командой `tt-stand config profiles` — она называет, что
    в профиле настроено и заполнен ли файл учётных данных, не раскрывая значений.
-5. Проверить доступ к Grafana командой `tt-stand env` — она возвращает список
-   namespace из хранилища логов. Доступ к кластеру проверяется отдельно,
-   командой `tt-stand k8s pods`.
+5. Проверить доступ к Grafana быстро командой
+   `tt-stand logs fields --field kubernetes.pod_namespace --start -1h --end now`, либо получить
+   полный каталог namespace за всю глубину хранения командой `tt-stand env` (без границ периода,
+   на большом хранилище может занимать больше минуты; к MongoDB команда не относится). Доступ
+   к кластеру проверяется отдельно, командой `tt-stand k8s pods`.
 
 Если что-то пошло не так, класс ошибки называет следующий шаг:
 
@@ -75,14 +80,19 @@ tt-stand config init
 | `auth_failed`            | Grafana отвергла логин, пароль или токен — проверить, что значения верны и не истекли              |
 | `profile_incomplete`     | в профиле нет целого раздела доступа, нужного вызванной команде — дописать раздел в `profile.json` |
 
-Kubeconfig выбирается в порядке: `kubernetes.kubeconfig` в `profile.json` действующего
-профиля, затем `KUBECONFIG`, затем `~/.kube/config`. Команда `config init` записывает
-`kubernetes.kubeconfig` явно, поэтому для использования `KUBECONFIG` это поле нужно удалить.
+Kubeconfig выбирается в порядке: `connections.kubernetes.kubeconfig` (`kubernetes.kubeconfig`
+в v1) в `profile.json` действующего профиля, затем `KUBECONFIG`, затем `~/.kube/config`.
+Команда `config init` записывает путь явно, поэтому для использования `KUBECONFIG` это поле
+нужно удалить.
 
 ```json
 {
-  "kubernetes": {
-    "kubeconfig": "~/.kube/fictional-cluster.yaml"
+  "schemaVersion": 2,
+  "connections": {
+    "kubernetes": {
+      "kind": "kubernetes",
+      "kubeconfig": "~/.kube/fictional-cluster.yaml"
+    }
   }
 }
 ```
@@ -103,8 +113,11 @@ tt-stand env
 ```
 
 Порядок списка сохраняется как в ответе хранилища. `env` запрашивает список без периода
-и лимита с учётом заданной области namespace. Команды логов запрашивают список без
-этой фильтрации, если среди полученных записей есть upstream без собственного namespace.
+и лимита с учётом заданной области namespace, поэтому на большом хранилище сканирование
+всей глубины хранения может занимать больше минуты; для быстрого списка активных namespace
+используй `tt-stand logs fields --field kubernetes.pod_namespace --start -1h --end now`.
+Команды логов запрашивают список без этой фильтрации, если среди полученных записей есть
+upstream без собственного namespace.
 
 Несопоставленный upstream, включая HTTP-адрес, получает метку `unknown` рядом с исходным
 значением и неизменённой записью.
@@ -132,20 +145,22 @@ tt-stand env
 }
 ```
 
-Доступ к Grafana и кластеру задаётся в `profile.json` каждого профиля:
+Доступ к Grafana и кластеру задаётся в `profile.json` каждого профиля (в схеме v2 — `connections.grafana.*` и `connections.kubernetes.*`, в схеме v1 — `grafana.*` и `kubernetes.*`):
 
-| Поле                           | Тип                | Умолчание                                      | Что делает                                                                                                                                                                                                                                                                                                                                                                                              |
-| ------------------------------ | ------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `grafana.baseUrl`              | строка, URL        | нет                                            | базовый адрес Grafana                                                                                                                                                                                                                                                                                                                                                                                   |
-| `grafana.credentialsFile`      | строка, путь       | `credentials.json` в каталоге профиля          | файл с доступом к Grafana                                                                                                                                                                                                                                                                                                                                                                               |
-| `grafana.timeoutSeconds`       | число > 0          | нет                                            | таймаут одного HTTP-запроса. Без него таймаута нет вовсе                                                                                                                                                                                                                                                                                                                                                |
-| `grafana.datasourceUid`        | строка             | нет                                            | закрепить источник логов. Без поля берётся первый источник подходящего типа, а все найденные названы в пояснении ответа; поле нужно, чтобы выбор не зависел от порядка, и когда список источников недоступен учётной записи                                                                                                                                                                             |
-| `grafana.metricsDatasourceUid` | строка             | нет                                            | закрепить источник метрик. Источник ищется отдельно от источника логов, тем же способом: первый источник, чей тип входит в перечень `prometheus`, `victoriametrics-metrics-datasource`, `victoriametrics-datasource` — типы посредника, отдающего HTTP API Prometheus; без поля берётся первый подходящий, а все найденные названы в эхе ответа. Источник логов выбирается независимо от этой настройки |
-| `kubernetes.kubeconfig`        | строка, путь       | `KUBECONFIG`, затем `~/.kube/config`           | путь к kubeconfig. Может вести в каталог                                                                                                                                                                                                                                                                                                                                                                |
-| `kubernetes.context`           | строка             | контекст, объявленный в kubeconfig действующим | имя контекста, если kubeconfig описывает несколько кластеров                                                                                                                                                                                                                                                                                                                                            |
-| `namespaceScope`               | список строк       | нет (ограничения нет)                          | образцы имён namespace, которые инструмент показывает — раздел «Область видимости»                                                                                                                                                                                                                                                                                                                      |
-| `repositoryRoots`              | список строк, пути | пусто                                          | каталоги с локальными копиями репозиториев, нужны команде `image`                                                                                                                                                                                                                                                                                                                                       |
-| `journal.directory`            | строка, путь       | каталог `journal` внутри каталога профиля      | каталог журнала вызовов этого профиля                                                                                                                                                                                                                                                                                                                                                                   |
+| Поле                                                               | Тип                | Умолчание                                      | Что делает                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------ | ------------------ | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connections.<имя>.description`                                    | строка             | нет                                            | необязательное описание конкретного подключения (`grafana`, `kubernetes`, `mongodb`); в v2 задаётся только внутри подключения, в корне отклоняется с `config_invalid`                                                                                                                                                                                                                                                                                                             |
+| `grafana.baseUrl`                                                  | строка, URL        | нет                                            | базовый адрес Grafana                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `grafana.credentialsFile`                                          | строка, путь       | `credentials.json` в каталоге профиля          | файл с доступом к Grafana                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `grafana.timeoutSeconds`                                           | число > 0          | нет                                            | таймаут одного HTTP-запроса. Без него таймаута нет вовсе                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `grafana.datasourceUid`                                            | строка             | нет                                            | закрепить источник логов. Без флага `--datasource-uid` и этого поля при нескольких подходящих источниках команда откажет классом `datasource_ambiguous` и назовёт кандидатов; также поле нужно при недоступном списке источников                                                                                                                                                                                                                                                  |
+| `grafana.metricsDatasourceUid`                                     | строка             | нет                                            | закрепить источник метрик (переопределяется флагом `--datasource-uid`). При нескольких подходящих источниках выбирается единственный с `isDefault: true`, иначе команда отказывает с `datasource_ambiguous` и списком кандидатов (`echo.datasourceCandidates`)                                                                                                                                                                                                                    |
+| `grafana.logsTransport` (`connections.grafana.logsTransport` в v2) | строка             | `auto`                                         | маршрут чтения логов: `auto` (пробует `proxy`, при отказе политики плагина переключается на backend-плагин), `proxy`, `plugin` или `ds-query`. Значение `"plugin"` включает все три маршрута backend-плагина в `echo.logsTransport`: `resource` (`/resources/select/logsql/field_values`), `export` (`/resources/export/logs` без `--limit`; на `RootHandler` в режиме `plugin` возвращает отказ, в `auto` откатывается на `ds-query`) и `ds-query` (`/api/ds/query` с `--limit`) |
+| `kubernetes.kubeconfig`                                            | строка, путь       | `KUBECONFIG`, затем `~/.kube/config`           | путь к kubeconfig. Может вести в каталог                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `kubernetes.context`                                               | строка             | контекст, объявленный в kubeconfig действующим | имя контекста, если kubeconfig описывает несколько кластеров                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `namespaceScope`                                                   | список строк       | нет (ограничения нет)                          | образцы имён namespace, которые инструмент показывает — раздел «Область видимости»                                                                                                                                                                                                                                                                                                                                                                                                |
+| `repositoryRoots`                                                  | список строк, пути | пусто                                          | каталоги с локальными копиями репозиториев, нужны команде `image`                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `journal.directory`                                                | строка, путь       | каталог `journal` внутри каталога профиля      | каталог журнала вызовов этого профиля                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 Если среди источников Grafana не нашлось ни одного нужного типа, команда отказывает
 классом `datasource_not_found`: текст называет перечень допустимых типов и саму
@@ -158,15 +173,22 @@ tt-stand env
 называя профиль и поле — такое значение нельзя закодировать сегментом пути
 `/api/datasources/proxy/uid/<uid>/`.
 
-Команда `config init` создаёт следующий `profile.json` профиля `default`.
+Команда `config init` создаёт следующий `profile.json` профиля `default` в единой схеме версии 2 (`schemaVersion: 2`).
 
 ```json
 {
-  "grafana": {
-    "credentialsFile": "~/.tt-stand/profiles/default/credentials.json"
-  },
-  "kubernetes": {
-    "kubeconfig": "~/.kube/config"
+  "schemaVersion": 2,
+  "connections": {
+    "grafana": {
+      "kind": "grafana",
+      "description": "",
+      "logsTransport": "auto"
+    },
+    "kubernetes": {
+      "kind": "kubernetes",
+      "description": "",
+      "kubeconfig": "~/.kube/config"
+    }
   },
   "repositoryRoots": [],
   "journal": {
@@ -175,31 +197,62 @@ tt-stand env
 }
 ```
 
+В версии 2 обязательны `schemaVersion: 2` и словарь `connections`. Выберите любое имя для каждого
+подключения. Разрешены одна Grafana, один Kubernetes и любое число MongoDB. Все подключения
+необязательны. У каждого подключения можно задать необязательные `description` и свой `ssh`. Без
+`ssh` подключение прямое. Секреты хранятся в зеркальном `credentials.json` версии 2 в `connections.<имя>`.
+
+Профили v1 с разделами `grafana`, `kubernetes`, `servers` и корневым `description` продолжают
+работать без изменений. Для MongoDB версии 1 обязательна ссылка `sshServer` на SSH-сервер в
+`servers`. Парольная фраза хранится под именем этого сервера рядом с плоскими данными Grafana и
+именованными данными MongoDB. В v2 корневой `description`, отдельный `kind: "ssh"`, поле `sshServer`
+и смешение старых разделов с `connections` дают `config_invalid`.
+Повтор ключа в одном объекте любого файла настроек или секретов делает JSON недопустимым.
+
 Неверный тип любого поля даёт `config_invalid` с указанием профиля и поля. Файла
 в расположении по умолчанию может не быть — инструмент работает со значениями
 по умолчанию.
 
-Доступ к Grafana хранится отдельно, в `credentials.json` того же профиля. Поле
-`kind` называет способ доступа `basic` с полями `login` и `password` либо
-`token` с полем `token`. Файл содержит JSON, базовый URL задаётся в `grafana.baseUrl` профиля.
+Доступ к Grafana и остальным подключениям хранится отдельно, в `credentials.json` того же профиля.
+В схеме версии 2 файл зеркалит `profile.json`: `schemaVersion: 2` и словарь `connections.<имя>`.
+В корне v2 допустимы только `schemaVersion` и `connections`; лишние ключи отклоняются с
+`credentials_incomplete`. У Grafana поле `kind` называет способ доступа `basic` (`login`, `password`)
+либо `token` (`token`).
 
 ```json
 {
-  "kind": "basic",
-  "login": "readonly",
-  "password": "секрет"
+  "schemaVersion": 2,
+  "connections": {
+    "grafana": {
+      "kind": "basic",
+      "login": "readonly",
+      "password": "секрет"
+    }
+  }
 }
 ```
 
 ```json
 {
-  "kind": "token",
-  "token": "секрет"
+  "schemaVersion": 2,
+  "connections": {
+    "grafana": {
+      "kind": "token",
+      "token": "секрет"
+    }
+  }
 }
 ```
+
+Старые файлы `credentials.json` версии 1 (без `schemaVersion: 2`, включая плоский формат Grafana
+в корне) продолжают читаться для плавного перехода; в `config --json` и `config profiles` для
+профиля v2 при этом выдаётся предупреждение `legacy_credentials_format`. Файл `credentials.json`
+версии 2 требует профиль версии 2. Если задан `credentialsFile`, в этом файле должны находиться
+и доступ Grafana, и её `ssh.passphrase`. Пустая строка `""` в секретах версии 2 считается
+отсутствующим значением.
 
 В `credentials.json` лежит только доступ. Базовый адрес Grafana задаётся в
-`profile.json`, полем `grafana.baseUrl`.
+`profile.json`, полем `connections.grafana.baseUrl` (в схеме v1 — `grafana.baseUrl`).
 
 ## Область видимости
 
@@ -271,38 +324,48 @@ namespace выдаёт кластер и Grafana, а не клиент: `namespa
 Учётные данные для подключения хранятся в `credentials.json` профиля.
 Неизвестные флаги отклоняются, их значения исключаются из вывода и журнала.
 
-## MongoDB через SSH
+## Подключение через SSH
 
-Для MongoDB профиль содержит словарь `servers` с записями `ssh` и `mongodb`.
-Настройки Grafana и Kubernetes находятся в разделах `grafana` и `kubernetes`.
-Пример использует вымышленные адреса.
+В `profile.json` объект `ssh` относится только к той записи, в которую он вложен.
+Пример показывает MongoDB через SSH и второе, прямое подключение. Тот же объект `ssh`
+можно добавить в запись `grafana` или `kubernetes`.
 
 ```json
 {
-  "servers": {
-    "ssh": {
-      "kind": "ssh",
-      "host": "bastion.example.invalid",
-      "port": 22,
-      "username": "investigator",
-      "privateKeyPath": "~/.ssh/id_ed25519",
-      "knownHostsPath": "~/.ssh/known_hosts"
-    },
-    "mongodb": {
+  "schemaVersion": 2,
+  "connections": {
+    "orders": {
       "kind": "mongodb",
+      "description": "База заказов через bastion",
       "uri": "mongodb://database.example.invalid:27017/?authSource=admin",
-      "sshServer": "ssh",
       "defaultDatabase": "shop",
-      "timeoutSeconds": 30
+      "ssh": {
+        "host": "bastion.example.invalid",
+        "username": "reader",
+        "privateKeyPath": "~/.ssh/id_ed25519"
+      }
+    },
+    "catalog": {
+      "kind": "mongodb",
+      "description": "Прямой доступ к каталогу",
+      "uri": "mongodb://catalog.example.invalid:27017"
     }
   }
 }
 ```
 
-SSH использует ключ по `privateKeyPath` и проверяет сервер по `knownHostsPath`. MongoDB
-подключается к адресам со стороны SSH-сервера. Таймаут по умолчанию 30 секунд.
-SSH `timeoutSeconds` ограничивает подключение, MongoDB `timeoutSeconds` ограничивает
-весь вызов с чтением всех порций. Допустимо конечное число больше нуля и не больше 2147483.647 секунды.
+В `ssh` обязательны `host`, `username` и `privateKeyPath`. По умолчанию `port` равен 22,
+`knownHostsPath` равен `~/.ssh/known_hosts`, `timeoutSeconds` равен 30.
+Относительные пути к ключу и `known_hosts` отсчитываются от каталога профиля.
+При отказе проверки сервера или аутентификации прямое соединение не открывается.
+Имена HTTP-серверов разрешаются со стороны SSH. В Kubernetes нельзя сочетать `proxy-url`
+и `ssh`. Для HTTP требуется `insecure-skip-tls-verify: true`. Клиент Kubernetes не следует
+перенаправлениям через туннель.
+
+Таймаут SSH ограничивает установление соединения. `timeoutSeconds` у Grafana ограничивает
+каждый запрос до полного чтения ответа. У MongoDB он ограничивает весь вызов с чтением всех
+порций и по умолчанию равен 30 секундам. Допустимо число больше 0 до 2147483.647 включительно.
+Прямое подключение MongoDB не принимает в URI `proxyHost` и `proxyPort`.
 URI MongoDB исключает учётные данные и секретные параметры TLS `passphrase`, `key`, `pfx`
 и `tlsCertificateKeyFilePassword`.
 У команды `mongo` флаг `--database` выбирает базу для одного вызова, а `--server`
@@ -310,14 +373,16 @@ URI MongoDB исключает учётные данные и секретные
 При нескольких серверах команда требует явного выбора. Без `--database`
 используется `defaultDatabase` выбранного сервера.
 
-В `credentials.json` рядом с профилем добавляются записи по именам MongoDB и SSH.
-Если в файле уже настроен доступ Grafana, его поля `kind` и поля выбранного способа доступа сохраняются.
-Ниже показаны только добавляемые записи.
+Для примера выше владелец добавляет в `credentials.json` следующие записи, сохраняя
+остальные подключения. Если ключ не зашифрован, объект `ssh` в файле доступа можно опустить.
 
 ```json
 {
-  "ssh": { "passphrase": "" },
-  "mongodb": { "username": "", "password": "" }
+  "schemaVersion": 2,
+  "connections": {
+    "orders": { "username": "", "password": "", "ssh": { "passphrase": "" } },
+    "catalog": { "username": "", "password": "" }
+  }
 }
 ```
 
@@ -325,19 +390,26 @@ URI MongoDB исключает учётные данные и секретные
 `tt-stand config --profile investigation --json` и выполняет запросы через
 `tt-stand mongo --profile investigation --query-file request.json`.
 Чтение профиля, credentials и приватного ключа выполняет инструмент.
-Правила агента запрещают прямое чтение этих файлов и изменение заполненных значений.
+Для проверки настроек агент не открывает эти файлы напрямую; `credentials.json` и приватный
+ключ запрещено читать и менять всегда, а несекретный `profile.json` допускается прочитать
+и точечно поправить только по прямому согласию владельца.
 
 ## Просмотр настроек и профиль по умолчанию
 
-`config --json` показывает эффективные настройки и признаки заданности секретов.
+`config --json` показывает `schemaVersion`, канонические `connections`, эффективные настройки, полный `data.fields` (включая `grafana.*` и `kubernetes.*`), признаки заданности секретов, состояние разбора учётных данных Grafana (`data.grafanaCredentials`), безопасные предупреждения о неизвестных полях и опечатках (`data.warnings`, `summary.warningCount`). Прежнее поле `data.grafana.credentials` сохраняет размерное состояние `missing | empty | filled`, а `data.credentialsPath` остаётся путём к файлу секретов.
+В v2 нет `data.servers`. Источники параметров SSH находятся в `data.connections.<имя>.ssh.fields`.
+В `ssh.secrets.passphrase` видны только `set` и `source`. В v1 одноимённые серверы остаются
+в `servers`, а разделы Grafana и Kubernetes сохраняют свои имена в `connections`.
+Неизвестные поля внутри записи `connections` и вложенного `ssh` дают `config_invalid`.
+Неизвестные поля в корне (`profile`, `bindings`, `extra` принимаются без предупреждений), профиле (корневой `description` принимается без предупреждений в v1; в v2 `description` задаётся внутри подключений `connections`), `grafana`, `kubernetes` и `journal` выдают предупреждение `unknown_field` без отказа команды; произвольные неизвестные ключи скрываются как `field: null`.
 Профиль по умолчанию задаётся полем `defaultProfile` общего `config.json`.
 Путь общего файла задаётся через `--config` либо `TT_STAND_CONFIG`.
 Профиль выбирается через `--profile`, `TT_STAND_PROFILE`, `defaultProfile` либо как
 единственный доступный.
 Передавай профиль явно в каждом вызове расследования. При нескольких серверах MongoDB
 добавь `--server <имя>`. Список и заполненность показывает
-`tt-stand config profiles`, эффективные значения и источники показывает
-`tt-stand config --profile <имя> --json`.
+`tt-stand config profiles` (включая `grafanaCredentials`, `warnings`, `warningCount` и `summary.warningCount`), эффективные значения и источники показывает
+`tt-stand config --profile <имя> --json`. Состояние `valid` означает только корректность формата файла, а не реальный доступ к Grafana.
 
 ## Область видимости в работе агента
 
@@ -369,35 +441,41 @@ namespace смотри через `metrics series`.
 1. Выполни `tt-stand config init` для создания профиля `default` и общего файла
    с `defaultProfile`. Для отдельного именованного профиля используй `config init --profile <имя>`.
 2. Покажи владельцу пути и состав полей из `references/configuration.md`.
-   Grafana настраивается в `grafana`, Kubernetes — в `kubernetes`.
-   Для MongoDB добавляются `servers.<имя>` видов `ssh` и `mongodb`, включая пути
-   SSH-ключа и known_hosts. Секреты SSH и MongoDB находятся под именами серверов
-   в `credentials.json`. Файл заполняет владелец.
+   В схеме версии 2 (`schemaVersion: 2`, создаётся `config init`) все подключения описываются
+   в словаре `connections`. У каждого подключения `grafana`, `kubernetes` или `mongodb`
+   может быть свой `ssh`. Секреты под именами подключений в `credentials.json` заполняет владелец.
 3. После заполнения вызови `tt-stand config --json` или `tt-stand config --profile <имя> --json`
    для безопасной проверки значений и их источников. `tt-stand config profiles` показывает список профилей
    и состояние заполненности файлов доступа.
-4. Проверь доступ через нужную команду. Для Grafana выполни `env`, для Kubernetes
-   `k8s pods`, для MongoDB передай документ `{"ping":1}` через `mongo --query-file`.
+4. Проверь доступ через нужную команду. Для Grafana быстро выполни
+   `logs fields --field kubernetes.pod_namespace --start -1h --end now` (либо `env` для полного
+   каталога namespace без периода), для Kubernetes — `k8s pods`, для MongoDB передай документ
+   `{"ping":1}` через `mongo --query-file`.
 5. По желанию владельца настрой `repositoryRoots` для определения локальных веток по образу.
 
-| Класс                                           | Действие                                                             |
-| ----------------------------------------------- | -------------------------------------------------------------------- |
-| `credentials_missing`, `credentials_incomplete` | назвать владельцу путь файла и необходимые поля                      |
-| `auth_failed`                                   | сообщить, что значения не приняты Grafana, не подбирать их перебором |
-| `profile_incomplete`                            | назвать профиль и недостающую часть настроек                         |
-| `ssh_host_key_invalid`                          | сообщить владельцу о несоответствии known_hosts                      |
-| `ssh_auth_failed`, `mongo_auth_failed`          | сообщить владельцу о непринятых значениях доступа                    |
+| Класс                                           | Действие                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `credentials_missing`, `credentials_incomplete` | назвать владельцу путь файла и необходимые поля                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `auth_failed`                                   | сообщить, что значения не приняты Grafana, не подбирать их перебором                                                                                                                                                                                                                                                                                                                                                                               |
+| `datasource_ambiguous`                          | показать владельцу список кандидатов из `echo.datasourceCandidates`, выполнить разовый запрос через `--datasource-uid` или по согласию владельца закрепить `grafana.datasourceUid`                                                                                                                                                                                                                                                                 |
+| `logs_transport_unavailable`                    | переключить `connections.grafana.logsTransport` (v2) или `grafana.logsTransport` (v1) в `profile.json` (`auto`, `plugin` или `ds-query`) по согласию владельца. Значение `"plugin"` включает все три маршрута backend-плагина в `echo.logsTransport`: `resource`, `export` и `ds-query`. Если в режиме `auto` сработало переключение с закрытого `proxy` (`echo.logsTransportNote`), предложи владельцу один раз закрепить рабочий режим в профиле |
+| `profile_incomplete`                            | назвать профиль и недостающую часть настроек                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `ssh_host_key_invalid`                          | сообщить владельцу о несоответствии known_hosts                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `ssh_auth_failed`, `mongo_auth_failed`          | сообщить владельцу о непринятых значениях доступа                                                                                                                                                                                                                                                                                                                                                                                                  |
 
-Настройки профиля правит агент по прямому указанию человека. Файл `credentials.json`
-заполняет человек сам. Заполненный профиль и ключ используются через tt-stand.
+Настройки профиля правит агент по прямому указанию человека: в этом случае допустимо
+прочитать несекретный `profile.json` и точечно изменить запрошенные поля (если политика среды
+запрещает правку файлов профиля, передай владельцу путь и имя поля для ручной правки).
+Файл `credentials.json` заполняет человек сам. Заполненный профиль и ключ используются через tt-stand.
 
 ## Запреты
 
 Агенту запрещено:
 
-- читать напрямую профиль, читать и выводить содержимое `credentials.json` и приватного SSH-ключа;
+- читать и выводить содержимое `credentials.json` и приватного SSH-ключа (всегда, даже по просьбе);
+- записывать в него значения (учётные данные в `credentials.json` вписывает только владелец);
+- читать напрямую `profile.json` в обход `tt-stand config --json` без прямой просьбы или согласия владельца на правку профиля;
 - изменять заполненный профиль, ключ и known_hosts без прямой просьбы владельца;
-- записывать в него значения;
 - передавать логин, пароль или токен доступа Grafana аргументом команды;
 - повторять в своём ответе значение доступа, присланное человеком.
 

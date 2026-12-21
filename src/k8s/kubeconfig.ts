@@ -17,12 +17,23 @@ function looksLikeKubeconfig(name: string): boolean {
   return CONFIG_EXTENSIONS.has(extname(name).toLowerCase()) || name === 'config';
 }
 
-function singleEnvironmentPath(raw: string): string {
-  if (!raw.includes(delimiter)) return raw;
-  const candidates = raw
+function environmentCandidates(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
     .split(delimiter)
     .filter((item) => item.length > 0)
     .map((item) => normalizePath(item));
+}
+
+function selectKubeconfigSource(
+  configured: string | null,
+  environmentValue: string | undefined,
+  standardPath: string,
+): { source: KubeconfigSource; path: string } {
+  if (configured !== null && configured.length > 0) {
+    return { source: 'config', path: normalizePath(configured) };
+  }
+  const candidates = environmentCandidates(environmentValue);
   if (candidates.length > 1) {
     throw new ToolError(
       'kubeconfig_ambiguous',
@@ -30,7 +41,10 @@ function singleEnvironmentPath(raw: string): string {
       { candidates, howToSelect: 'Задайте kubernetes.kubeconfig в конфигурации tt-stand.' },
     );
   }
-  return candidates[0] ?? raw;
+  if (candidates.length === 1) {
+    return { source: 'KUBECONFIG', path: candidates[0]! };
+  }
+  return { source: 'standard', path: normalizePath(standardPath) };
 }
 
 function statKubeconfig(path: string): import('node:fs').Stats {
@@ -72,9 +86,7 @@ export function resolveKubeconfig(
   environmentValue: string | undefined = process.env.KUBECONFIG,
   standardPath: string = join(homedir(), '.kube', 'config'),
 ): ResolvedKubeconfig {
-  const source: KubeconfigSource = configured ? 'config' : environmentValue ? 'KUBECONFIG' : 'standard';
-  const raw = configured ?? environmentValue ?? standardPath;
-  const path = normalizePath(source === 'KUBECONFIG' ? singleEnvironmentPath(raw) : raw);
+  const { source, path } = selectKubeconfigSource(configured, environmentValue, standardPath);
 
   const stat = statKubeconfig(path);
   if (stat.isFile()) return { path, source };

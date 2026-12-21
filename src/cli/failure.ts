@@ -1,15 +1,15 @@
-import { INCOMPLETENESS_REASONS, ToolError } from '../errors.ts';
+import { INCOMPLETENESS_REASONS, ArgumentError, ToolError } from '../errors.ts';
 import { ECHO_CONSTANTS, type ToolResponse } from '../response.ts';
 
-function asToolError(cause: unknown): ToolError {
+export function asToolError(cause: unknown): ToolError {
   if (cause instanceof ToolError) return cause;
   const native = cause as Error & { code?: string };
   const isArgvProblem = typeof native.code === 'string' && native.code.startsWith('ERR_PARSE_ARGS');
   if (isArgvProblem) {
-    return new ToolError(
-      'bad_request',
-      'Некорректные аргументы команды. Проверьте имена и значения флагов по tt-stand --help.',
-    );
+    if (native.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+      return new ArgumentError('Неизвестный флаг. Список флагов: tt-stand --help.');
+    }
+    return new ArgumentError('Некорректные аргументы команды. Проверьте имена и значения флагов по tt-stand --help.');
   }
   return new ToolError('upstream_error', native.message);
 }

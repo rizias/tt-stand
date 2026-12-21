@@ -131,7 +131,7 @@ test('batch проверяет неверный второй пункт и view 
       goal: 'Проверка подготовки',
       requests: [entry('a', 'up'), { id: 'b', why: 'Нет выражения', argv: ['metrics', 'query'] }],
     });
-    const result = await f.run('invalid');
+    const result = await f.run('invalid', ['--json']);
     assert.equal(result.code, 1);
     assert.equal(JSON.parse(result.stdout).errorClass, 'bad_request');
     assert.equal(f.requests.length, 0);
@@ -139,7 +139,7 @@ test('batch проверяет неверный второй пункт и view 
     const view = join(f.root, 'view.json');
     json(view, { version: 1, panels: [{ kind: 'line', response: 'a', format: 'prometheus-matrix', unit: 'none' }] });
     const missingTimezone = await f.run('missing-timezone', ['--view', view]);
-    assert.match(JSON.parse(missingTimezone.stdout).error, /timezone/u);
+    assert.match(missingTimezone.stderr, /timezone/u);
     assert.equal(f.requests.length, 0);
     json(view, {
       version: 1,
@@ -147,11 +147,11 @@ test('batch проверяет неверный второй пункт и view 
       panels: [{ kind: 'line', response: 'a', format: 'prometheus-matrix', unit: 'none' }],
     });
     const offsetTimezone = await f.run('offset-timezone', ['--view', view]);
-    assert.match(JSON.parse(offsetTimezone.stdout).error, /timezone/u);
+    assert.match(offsetTimezone.stderr, /timezone/u);
     assert.equal(f.requests.length, 0);
     json(view, { version: 1, timezone: 'UTC', panels: [{ kind: 'line', response: 'a', format: 'prometheus-matrix' }] });
     const missingUnit = await f.run('missing-unit', ['--view', view]);
-    assert.match(JSON.parse(missingUnit.stdout).error, /unit/u);
+    assert.match(missingUnit.stderr, /unit/u);
     assert.equal(f.requests.length, 0);
     json(view, {
       version: 1,
@@ -159,7 +159,7 @@ test('batch проверяет неверный второй пункт и view 
       panels: [{ kind: 'line', response: 'a', format: 'prometheus-matrix', unit: ' ' }],
     });
     const blankUnit = await f.run('blank-unit', ['--view', view]);
-    assert.match(JSON.parse(blankUnit.stdout).error, /unit/u);
+    assert.match(blankUnit.stderr, /unit/u);
     assert.equal(f.requests.length, 0);
     json(view, {
       version: 1,
@@ -176,7 +176,7 @@ test('batch проверяет неверный второй пункт и view 
     });
     const missingFields = await f.run('missing-view-fields', ['--view', view]);
     assert.equal(missingFields.code, 1);
-    assert.match(JSON.parse(missingFields.stdout).error, /timeField/);
+    assert.match(missingFields.stderr, /timeField/);
     assert.equal(f.requests.length, 0);
   } finally {
     await f.close();
@@ -267,6 +267,143 @@ test('человек получает график и baseline одним CLI-в
     assert.equal(secondBody.incomplete, true);
     assert.equal(secondBody.summary.incomplete, 0);
     assert.ok(readFileSync(secondBody.data.report.reportFile, 'utf8').includes('baseline/cpu/0'));
+  } finally {
+    await f.close();
+  }
+});
+
+test('неизвестный или некорректный флаг в пункте пакета возвращает русскую диагностику с id пункта', async () => {
+  const f = await fixture();
+  try {
+    json(f.file, {
+      version: 1,
+      goal: 'Проверка диагностики флагов пункта',
+      requests: [{ id: 'bad-flag', why: 'Синтетический пункт', argv: ['metrics', 'instant', '--unknown=secret'] }],
+    });
+    const outcome = await f.run('out', ['--json']);
+    assert.equal(outcome.code, 1);
+    assert.equal(outcome.stderr, '');
+    const body = JSON.parse(outcome.stdout) as { errorClass: string; error: string };
+    assert.equal(body.errorClass, 'bad_request');
+    assert.match(body.error, /^Пункт bad-flag: Неизвестный флаг\./u);
+    assert.ok(!body.error.includes('secret'));
+  } finally {
+    await f.close();
+  }
+});
+
+test('batch поддерживает --datasource-uid в пунктах, отклоняет битый до сети и игнорирует корневой', async () => {
+  const f = await fixture();
+  try {
+    json(f.file, {
+      version: 1,
+      goal: 'Проверка невалидного --datasource-uid в пункте',
+      requests: [
+        { id: 'bad', why: 'Пустой UID', argv: ['metrics', 'query', '--query', 'up', '--datasource-uid', '.'] },
+      ],
+    });
+    const invalidChild = await f.run('child-invalid-ds', ['--json']);
+    assert.equal(invalidChild.code, 1);
+    assert.equal(JSON.parse(invalidChild.stdout).errorClass, 'bad_request');
+    assert.equal(f.requests.length, 0);
+
+    json(f.file, {
+      version: 1,
+      goal: 'Проверка разных --datasource-uid в одном пакете',
+      requests: [
+        {
+          id: 'm1',
+          why: 'Первый источник',
+          argv: ['metrics', 'query', '--query', 'up', '--datasource-uid', 'uid-one'],
+        },
+        {
+          id: 'm2',
+          why: 'Второй источник',
+          argv: ['metrics', 'query', '--query', 'up', '--datasource-uid', 'uid-two'],
+        },
+        { id: 'm3', why: 'Повтор первого', argv: ['metrics', 'query', '--query', 'up', '--datasource-uid', 'uid-one'] },
+      ],
+    });
+    const perItem = await f.run('child-ds', ['--datasource-uid', 'override']);
+    assert.equal(perItem.code, 0, perItem.stdout);
+    const body = JSON.parse(perItem.stdout);
+    assert.deepEqual(body.echo.ignoredFlags, ['--datasource-uid']);
+    assert.equal(f.requests.filter((item) => item.path === '/api/datasources').length, 0);
+    assert.deepEqual(
+      f.requests.map((item) => item.path),
+      [
+        '/api/datasources/proxy/uid/uid-one/api/v1/query_range',
+        '/api/datasources/proxy/uid/uid-two/api/v1/query_range',
+        '/api/datasources/proxy/uid/uid-one/api/v1/query_range',
+      ],
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('batch не раскрывает фрагменты файлов в ошибках JSON и отклоняет нестрогие схемы view и baseline', async () => {
+  const f = await fixture();
+  try {
+    const secret = 'synthetic-batch-json-secret';
+    writeFileSync(f.file, `{"version":1,"goal":"${secret}`, 'utf8');
+    const badPlan = await f.run('bad-plan', ['--json']);
+    assert.equal(badPlan.code, 1);
+    assert.equal(JSON.parse(badPlan.stdout).errorClass, 'bad_request');
+    assert.ok(!badPlan.stdout.includes(secret));
+    assert.equal(f.requests.length, 0);
+
+    json(f.file, { version: 1, goal: 'Проверка схем', requests: [entry('a', 'up')] });
+    const view = join(f.root, 'view.json');
+    writeFileSync(view, `{"version":1,"timezone":"UTC","secret":"${secret}`, 'utf8');
+    const badViewJson = await f.run('bad-view-json', ['--view', view, '--json']);
+    assert.equal(badViewJson.code, 1);
+    assert.ok(!badViewJson.stdout.includes(secret));
+
+    json(view, {
+      version: 1,
+      timezone: 'UTC',
+      panels: [{ kind: ['line'], response: 'a', format: 'prometheus-matrix', unit: 'none' }],
+    });
+    const arrayKind = await f.run('array-kind', ['--view', view, '--json']);
+    assert.equal(arrayKind.code, 1);
+    assert.equal(JSON.parse(arrayKind.stdout).errorClass, 'bad_request');
+
+    json(view, {
+      version: 1,
+      timezone: 'UTC',
+      panels: [{ kind: 'table', response: 'a', format: 'logs-records', columns: [] }],
+    });
+    const emptyCols = await f.run('empty-cols', ['--view', view, '--json']);
+    assert.equal(emptyCols.code, 1);
+    assert.equal(JSON.parse(emptyCols.stdout).errorClass, 'bad_request');
+
+    json(view, {
+      version: 1,
+      timezone: 'UTC',
+      panels: [{ kind: 'line', response: 'a', format: 'prometheus-matrix', unit: 'none', rankField: 'x' }],
+    });
+    const badRank = await f.run('bad-rank', ['--view', view, '--json']);
+    assert.equal(badRank.code, 1);
+    assert.equal(JSON.parse(badRank.stdout).errorClass, 'bad_request');
+
+    json(view, {
+      version: 1,
+      timezone: 'UTC',
+      panels: [{ kind: 'line', response: 'a', format: 'prometheus-matrix', unit: 'none' }],
+    });
+    const baseline = join(f.root, 'baseline.json');
+    json(baseline, {
+      version: 1,
+      requests: [
+        { id: 'dup', responseFile: 'a.json' },
+        { id: 'dup', responseFile: 'b.json' },
+      ],
+    });
+    const dupBaseline = await f.run('dup-baseline', ['--view', view, '--baseline', baseline, '--json']);
+    assert.equal(dupBaseline.code, 1);
+    assert.equal(JSON.parse(dupBaseline.stdout).errorClass, 'bad_request');
+    assert.equal(f.requests.length, 0);
   } finally {
     await f.close();
   }

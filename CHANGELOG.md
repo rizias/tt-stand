@@ -5,6 +5,32 @@
 
 ## [Не выпущено]
 
+### Добавлено
+
+- Схема `schemaVersion: 2` (`connections`) для `profile.json` и зеркального `credentials.json`: подключения `grafana`, `kubernetes` и `mongodb` с необязательными `description` и вложенным `ssh`, секретами в `connections.<имя>` (включая `ssh.passphrase`), правами `0600` на POSIX, строгой проверкой корня v2 и полной совместимостью со старыми файлами версии 1 без миграции.
+- Общий SSH-транспорт для Grafana, Kubernetes и MongoDB (с переиспользованием туннеля Grafana внутри `batch`), а также прямое подключение к MongoDB без SSH в профилях версии 2.
+- Поддержка маршрутов backend-плагина VictoriaLogs (`/resources/select/logsql/field_values`, `/resources/export/logs`, `/api/ds/query`) через настройку `logsTransport` (`auto`, `proxy`, `plugin`, `ds-query`, по умолчанию `auto`) с автоматическим переключением при `403 plugin proxy route access denied`.
+- Команда `tt-stand datasources` для просмотра доступных источников Grafana (`logs`, `metrics`, `other`) с `uid`, `type`, `isDefault` и `usable`.
+- Флаг `--datasource-uid <uid>` для разового выбора источника Grafana в командах `logs`, `env`, `metrics` и внутри пунктов `batch`.
+- Классы ошибок `datasource_ambiguous` (со списком кандидатов в `echo.datasourceCandidates`) и `logs_transport_unavailable` для недоступного закреплённого режима чтения логов.
+- Безопасная диагностика конфигурации в `config --json` и `config profiles`: состояние учётных данных Grafana (`grafanaCredentials`), источники полей (`fields`), предупреждения о неизвестных полях и опечатках (`warnings`, `summary.warningCount`) и проверка дублирующихся ключей JSON.
+- Флаги `tt-stand --version`, `-v` и `--v` для вывода версии CLI без записи в журнал.
+
+### Изменено
+
+- **BREAKING:** При нескольких подходящих источниках логов в Grafana без `--datasource-uid` и `datasourceUid` команды `logs` и `env` больше не выбирают первый источник молча — возвращается `datasource_ambiguous`. Для метрик выбирается единственный источник с `isDefault: true`, иначе `datasource_ambiguous`.
+- `config init` создаёт профиль в схеме `schemaVersion: 2` (`connections`) с `logsTransport: "auto"`, а вывод `--human` показывает подсказку `summary.hint`.
+- Ошибки аргументов до запроса печатаются кратко в stderr; для структурированного JSON в stdout передаётся `--json`.
+- Скилл `tt-stand` и справка обновлены под схему v2, маршруты `logsTransport`, приоритет `logs fields` над `env`, штатную неполноту `unknown` для агрегаций `stats` и не-k8s источников и правила безопасной работы с `profile.json`.
+
+### Исправлено
+
+- Распознавание `403 plugin proxy route access denied` срабатывает до скрытия секретов, а HTML и `200 text/plain` больше не трактуются как пустой успешный ответ логов.
+- Маскирование секретов больше не искажает рабочий путь запроса к источнику Grafana, но надёжно скрывает JSON-экранированные, URI-кодированные, userinfo и query/fragment секреты в диагностике, эхе, ошибках и журнале `batch`.
+- В выводе `config` серверы v1 с именами `grafana` и `kubernetes` больше не перекрывают одноимённые разделы.
+- Ошибка вспомогательного чтения namespace для ingress больше не скрывает сбой записи следа `batch` (`output_write_failed`).
+- Исправлены обработка пустого `KUBECONFIG`, пустого `--config ""`, верхнего предела таймаута Grafana, нулевых байтов в фильтрах области видимости, суррогатов Unicode в UID источника, эксклюзивного создания файлов в `config init --force` и параллельной атомарной записи на Windows.
+
 ## [0.4.0] — 2026-11-08
 
 ### Добавлено

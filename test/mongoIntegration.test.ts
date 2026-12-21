@@ -1,3 +1,4 @@
+import { parseProfile, requireMongo } from '../src/profile.ts';
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
@@ -484,3 +485,52 @@ test('отмена закрывает noCursorTimeout курсор через ж
   );
   await expect.poll(() => fixture.connections.size).toBe(0);
 }, 15000);
+
+test('профиль v2 выбирает два разных ключа и прямую MongoDB с BSON и прерванным курсором', async () => {
+  const credentialsFile = join(fixture.directory, 'v2.json');
+  const settings = { kind: 'mongodb', defaultDatabase: 'investigation', uri: fixture.target.uri };
+  const [one, two] = fixture.encrypted;
+  const ssh = (key: typeof one) => ({ ...fixture.target.ssh, privateKeyPath: key!.privateKeyPath });
+  const profile = parseProfile(
+    {
+      schemaVersion: 2,
+      connections: {
+        first: { ...settings, ssh: ssh(one) },
+        second: { ...settings, ssh: ssh(two) },
+        direct: { ...settings, uri: fixture.directUri },
+      },
+    },
+    'fixture',
+    join(fixture.directory, 'profile.json'),
+    credentialsFile,
+  );
+  const credentials = {
+    first: { ...fixture.auth, ssh: { passphrase: one!.passphrase } },
+    second: { ...fixture.auth, ssh: { passphrase: two!.passphrase } },
+    direct: fixture.auth,
+  };
+  const command = prepare({ find: 'orders', batchSize: 2, sort: { _id: 1 } });
+  await writeFile(credentialsFile, JSON.stringify({ first: { password: 'fixture-missing-username' } }));
+  const opened = fixture.connectionsOpened();
+  await expect(executeMongoRead(requireMongo(profile, 'first'), command)).rejects.toMatchObject({
+    errorClass: 'credentials_incomplete',
+  });
+  expect(fixture.connectionsOpened()).toBe(opened);
+  await writeFile(credentialsFile, JSON.stringify(credentials));
+  for (const name of ['first', 'second', 'direct']) {
+    const result = await executeMongoRead(requireMongo(profile, name), command);
+    expect(result.recordsReturned).toBe(7);
+    expect(result.data).toContainEqual(expect.objectContaining({ _id: { $numberInt: '1' } }));
+  }
+  await fixture.control.db('admin').command({
+    configureFailPoint: 'failCommand',
+    mode: { times: 1 },
+    data: { failCommands: ['getMore'], errorCode: 13, appName: 'tt-stand' },
+  });
+  await expect(executeMongoRead(requireMongo(profile, 'direct'), command)).rejects.toMatchObject({
+    errorClass: 'mongo_access_forbidden',
+    partialPayload: { records: [{ _id: { $numberInt: '1' } }, { _id: { $numberInt: '2' } }] },
+  });
+  expect(fixture.connectionsOpened()).toBe(opened + 2);
+  await expect.poll(() => fixture.connections.size).toBe(0);
+}, 30000);

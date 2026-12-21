@@ -604,3 +604,18 @@ test('ошибка обнаружения ресурсов сохраняет о
       error.errorClass === 'k8s_upstream_error' && error.message.includes('quota exceeded'),
   );
 });
+
+test('пустой KUBECONFIG и одни разделители трактуются как отсутствие переменной', () => {
+  const dir = temporaryDirectory();
+  const standard = join(dir, 'config');
+  writeFileSync(standard, 'apiVersion: v1\nkind: Config\n');
+  try {
+    assert.deepEqual(resolveKubeconfig(null, '', standard), { path: standard, source: 'standard' });
+    assert.deepEqual(resolveKubeconfig(null, process.platform === 'win32' ? ';;' : '::', standard), {
+      path: standard,
+      source: 'standard',
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

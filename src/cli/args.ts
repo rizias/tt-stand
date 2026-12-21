@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { ToolError } from '../errors.ts';
+import { ArgumentError } from '../errors.ts';
 
 export const USAGE = `tt-stand — чтение логов и состояния тестовых окружений. Только чтение.
 
@@ -20,23 +20,27 @@ export const USAGE = `tt-stand — чтение логов и состояния
   tt-stand k8s history <рабочая нагрузка> [--namespace <ns>]
   tt-stand image <образ или тег>
   tt-stand mongo (--query <JSON> | --query-file <путь>) [--server <имя>] [--database <база>]
-  tt-stand env
+  tt-stand env [--datasource-uid <uid>]
+  tt-stand datasources
   tt-stand config [--json]
   tt-stand config init [--profile <имя>] [--force]
   tt-stand config profiles
   tt-stand init [путь к проекту] [--for <назначение>]
   tt-stand update
+  tt-stand (--version | -v | --v)
 
 Общие флаги:
   --human            человекочитаемый вывод (по умолчанию JSON)
   --config <путь>    файл конфигурации (иначе TT_STAND_CONFIG, иначе ~/.tt-stand/config.json)
-  --profile <имя>    профиль доступа (затем TT_STAND_PROFILE, defaultProfile — профиль по умолчанию)
-  --json             машиночитаемый вывод (включён по умолчанию)
+  --profile <имя>           профиль доступа (затем TT_STAND_PROFILE, defaultProfile — профиль по умолчанию)
+  --datasource-uid <uid>    явный UID источника Grafana на один вызов (logs, metrics, env)
+  --json                    машиночитаемый вывод, в том числе для ошибок аргументов
   --help             эта справка
 
-Данные отдаются как есть. Границы периода и выражение запроса уходят в хранилище
-как даны. Инструмент не подставляет своих лимитов, не сокращает период и не порождает
-вариантов написания искомого значения. Рекомендации по поиску — в скилле для агента.`;
+Данные отдаются как есть. Выражение запроса уходит в хранилище как дано;
+границы периода уходят дословно в прокси/метрики/field_values, а для export/logs
+и /api/ds/query приводятся к миллисекундам. Инструмент не подставляет лимитов
+и не порождает вариантов написания искомого значения. Рекомендации — в скилле.`;
 
 export const OPTIONS = {
   file: { type: 'string' },
@@ -54,6 +58,7 @@ export const OPTIONS = {
   match: { type: 'string', multiple: true },
   label: { type: 'string' },
   limit: { type: 'string' },
+  'datasource-uid': { type: 'string' },
   config: { type: 'string' },
   profile: { type: 'string' },
   server: { type: 'string' },
@@ -83,6 +88,7 @@ const VALUE_FLAGS = new Set([
   '--query-file',
   '--field',
   '--limit',
+  '--datasource-uid',
   '--config',
   '--profile',
   '--server',
@@ -98,16 +104,25 @@ const VALUE_FLAGS = new Set([
 
 const KNOWN_FLAGS = new Set(Object.keys(OPTIONS).map((name) => `--${name}`));
 
+const STRING_FLAGS = new Set(
+  Object.entries(OPTIONS)
+    .filter(([, option]) => option.type === 'string')
+    .map(([name]) => `--${name}`),
+);
+
 function isKnownFlag(token: string): boolean {
-  return KNOWN_FLAGS.has(token) || KNOWN_FLAGS.has(token.slice(0, token.indexOf('=')));
+  if (KNOWN_FLAGS.has(token)) return true;
+  const eq = token.indexOf('=');
+  return eq !== -1 && STRING_FLAGS.has(token.slice(0, eq));
 }
 
 export function joinNegativeValues(argv: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i] as string;
+    if (token === '--') return out.concat(argv.slice(i));
     const next = argv[i + 1];
-    if (VALUE_FLAGS.has(token) && next?.startsWith('-') && !isKnownFlag(next)) {
+    if (VALUE_FLAGS.has(token) && next?.startsWith('-') && !next.startsWith('--')) {
       out.push(`${token}=${next}`);
       i += 1;
       continue;
@@ -115,6 +130,46 @@ export function joinNegativeValues(argv: string[]): string[] {
     out.push(token);
   }
   return out;
+}
+
+export function optionValue(argv: string[], flag: string): string | undefined {
+  const prefix = `${flag}=`;
+  const normalized = joinNegativeValues(argv);
+  let found: string | undefined;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const token = normalized[i] as string;
+    if (token === '--') break;
+    if (token.startsWith(prefix)) {
+      found = token.slice(prefix.length);
+      continue;
+    }
+    if (STRING_FLAGS.has(token)) {
+      const next = normalized[i + 1];
+      if (next === undefined || next === '--') break;
+      if (next.startsWith('-') && next.length > 1) continue;
+      if (token === flag) found = next;
+      i += 1;
+    }
+  }
+  return found;
+}
+
+export function isUpdateInvocation(argv: string[]): boolean {
+  const normalized = joinNegativeValues(argv);
+  for (let i = 0; i < normalized.length; i += 1) {
+    const token = normalized[i] as string;
+    if (token === '--') return normalized[i + 1] === 'update';
+    if (STRING_FLAGS.has(token)) {
+      const next = normalized[i + 1];
+      if (next === undefined || next === '--' || (next.startsWith('-') && next.length > 1)) return false;
+      i += 1;
+      continue;
+    }
+    if (isKnownFlag(token)) continue;
+    if (token.startsWith('-')) return false;
+    return token === 'update';
+  }
+  return false;
 }
 
 export function publicInvocation(argv: string[]): string[] {
@@ -128,14 +183,14 @@ export function publicInvocation(argv: string[]): string[] {
 
 export function required(value: string | undefined, name: string): string {
   if (value === undefined) {
-    throw new ToolError('bad_request', `Не задан обязательный параметр --${name}.`);
+    throw new ArgumentError(`Не задан обязательный параметр --${name}.`);
   }
   return value;
 }
 
 export function requiredPositional(value: string | undefined, name: string): string {
   if (value === undefined || value.length === 0) {
-    throw new ToolError('bad_request', `Не задан обязательный позиционный аргумент <${name}>.`);
+    throw new ArgumentError(`Не задан обязательный позиционный аргумент <${name}>.`);
   }
   return value;
 }
@@ -144,7 +199,26 @@ export function parseLimit(raw: string | undefined): number | null {
   if (raw === undefined) return null;
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) {
-    throw new ToolError('bad_request', `Значение --limit должно быть целым числом больше нуля, получено «${raw}».`);
+    throw new ArgumentError(`Значение --limit должно быть целым числом больше нуля, получено «${raw}».`);
   }
   return value;
+}
+
+function canEncodeUriSegment(value: string): boolean {
+  try {
+    encodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function parseDatasourceUid(raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  if (raw === '' || raw === '.' || raw === '..' || !canEncodeUriSegment(raw)) {
+    throw new ArgumentError(
+      'Флаг --datasource-uid должен задавать непустой корректный идентификатор источника, отличный от «.» и «..».',
+    );
+  }
+  return raw;
 }

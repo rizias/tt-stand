@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { knownHostVerifier } from '../src/mongo/knownHosts.ts';
+import { knownHostVerifier } from '../src/ssh/knownHosts.ts';
 
 const key = Buffer.from('synthetic-host-key');
 const other = Buffer.from('different-host-key');

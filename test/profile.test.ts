@@ -13,9 +13,17 @@ test('пустая строка каталога журнала сохраняе
   assert.equal(profile.journalDirectory, normalizePath(''));
 });
 
-test('шаблон профиля сохраняет пути домашнего каталога через тильду', () => {
+test('шаблон профиля использует схему v2 и сохраняет пути домашнего каталога через тильду', () => {
   const template = JSON.parse(buildProfileTemplate(join(homedir(), '.tt-stand', 'profiles', 'default')));
-  assert.equal(template.grafana.credentialsFile, '~/.tt-stand/profiles/default/credentials.json');
+  assert.equal(template.schemaVersion, 2);
+  assert.equal(Object.hasOwn(template, 'description'), false);
+  assert.equal(template.connections.grafana.kind, 'grafana');
+  assert.equal(template.connections.grafana.description, '');
+  assert.equal(Object.hasOwn(template.connections.grafana, 'credentialsFile'), false);
+  assert.equal(template.connections.grafana.logsTransport, 'auto');
+  assert.equal(template.connections.kubernetes.kind, 'kubernetes');
+  assert.equal(template.connections.kubernetes.description, '');
+  assert.equal(template.connections.kubernetes.kubeconfig, '~/.kube/config');
   assert.equal(template.journal.directory, '~/.tt-stand/profiles/default/journal');
 });
 
@@ -158,4 +166,19 @@ test('grafana.metricsDatasourceUid читается независимо от da
   );
   assert.equal(profile.grafana?.datasourceUid, 'logs');
   assert.equal(profile.grafana?.metricsDatasourceUid, 'metrics');
+  assert.equal(profile.grafana?.logsTransport, 'auto');
+});
+
+test('grafana.logsTransport принимает допустимые значения и отклоняет неверное с config_invalid', () => {
+  for (const mode of ['auto', 'proxy', 'plugin', 'ds-query'] as const) {
+    const profile = parseProfile({ grafana: { logsTransport: mode } }, 'full', PATH, CREDENTIALS_DEFAULT);
+    assert.equal(profile.grafana?.logsTransport, mode);
+  }
+  assert.throws(
+    () => parseProfile({ grafana: { logsTransport: 'custom' } }, 'broken', PATH, CREDENTIALS_DEFAULT),
+    (error: Error & { errorClass?: string; message: string }) =>
+      error.errorClass === 'config_invalid' &&
+      /broken/.test(error.message) &&
+      /grafana\.logsTransport/.test(error.message),
+  );
 });

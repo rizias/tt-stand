@@ -1,11 +1,18 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+
 import { dirname, join } from 'node:path';
 import { loadRootConfig, resolveConfigPath } from './config.ts';
+import { collectRootWarnings, type ConfigWarning } from './configDefs.ts';
+import { readJsonSnapshot } from './configJson.ts';
 import { readConfigDocument } from './configValues.ts';
-import { type CredentialsFileState, credentialsFileState } from './credentials.ts';
+import {
+  type CredentialsFileState,
+  type GrafanaCredentialsInfo,
+  inspectGrafanaCredentialsFromSnapshot,
+} from './credentials.ts';
+import { credentialsFileState, credentialsFileWarning } from './credentialsDoc.ts';
 import { ToolError } from './errors.ts';
-import { defaultCredentialsFilePath, parseProfile, type Profile } from './profile.ts';
+import { defaultCredentialsFilePath, parseProfile, type ConnectionKind, type Profile } from './profile.ts';
 
 export const PROFILE_VARIABLE = 'TT_STAND_PROFILE';
 
@@ -17,6 +24,7 @@ export interface ProfileSelection {
   credentialsPath: string;
   defaultProfile: string | null;
   legacy?: boolean;
+  rootWarnings: ConfigWarning[];
 }
 
 interface SelectionOptions {
@@ -40,24 +48,15 @@ export function listProfileNames(directory: string): string[] {
 export function loadProfile(name: string, directory: string): Profile {
   const profileDirectory = join(directory, name);
   const path = join(profileDirectory, 'profile.json');
-  const raw = existsSync(path) ? readConfigDocument(path) : {};
-  return parseProfile(raw, name, path, defaultCredentialsFilePath(profileDirectory));
+  const exists = existsSync(path);
+  const raw = exists ? readConfigDocument(path) : {};
+  return parseProfile(raw, name, path, defaultCredentialsFilePath(profileDirectory), {
+    documentMissing: !exists,
+  });
 }
 
 function legacyProfileFromRoot(raw: Record<string, unknown>, path: string): Profile {
-  const credentialsFile = join(homedir(), '.tt-stand', '.grafana-ro');
-  const profile = parseProfile(raw, 'default', path, defaultCredentialsFilePath(dirname(path)));
-  const grafana = profile.grafana ?? {
-    baseUrl: null,
-    credentialsFile,
-    timeoutSeconds: null,
-    datasourceUid: null,
-    metricsDatasourceUid: null,
-  };
-  if (raw.grafana && typeof raw.grafana === 'object' && !Object.hasOwn(raw.grafana, 'credentialsFile')) {
-    grafana.credentialsFile = credentialsFile;
-  }
-  return { ...profile, grafana, kubernetes: profile.kubernetes ?? { kubeconfig: null, context: null } };
+  return parseProfile(raw, 'default', path, defaultCredentialsFilePath(dirname(path)), { isLegacy: true });
 }
 
 export function discoverProfiles(configArgument?: string): {
@@ -66,19 +65,23 @@ export function discoverProfiles(configArgument?: string): {
   defaultProfile: string | null;
   names: string[];
   legacyProfile: Profile | null;
+  rootWarnings: ConfigWarning[];
 } {
   const root = loadRootConfig(configArgument);
   const profilesDir = profilesDirectory(root.path);
   const names = listProfileNames(profilesDir);
   const legacy =
     root.raw !== null && ['grafana', 'kubernetes', 'repositoryRoots'].some((key) => root.raw![key] !== undefined);
-  const legacyProfile = names.length === 0 && legacy ? legacyProfileFromRoot(root.raw!, root.path) : null;
+  const isLegacy = names.length === 0 && legacy;
+  const legacyProfile = isLegacy ? legacyProfileFromRoot(root.raw!, root.path) : null;
+  const rootWarnings = root.raw === null ? [] : collectRootWarnings(root.raw, isLegacy);
   return {
     rootPath: root.path,
     profilesDir,
     defaultProfile: root.config.defaultProfile,
     names: legacyProfile ? ['default'] : names,
     legacyProfile,
+    rootWarnings,
   };
 }
 
@@ -158,14 +161,18 @@ export function resolveProfileSelection(
     defaultProfile: discovery.defaultProfile,
     credentialsPath: defaultCredentialsFilePath(dirname(profilePath)),
     legacy: discovery.legacyProfile !== null,
+    rootWarnings: discovery.rootWarnings,
   };
 }
 
 export function loadSelectedProfile(selection: ProfileSelection): Profile {
-  const raw = existsSync(selection.profilePath) ? readConfigDocument(selection.profilePath) : {};
+  const exists = existsSync(selection.profilePath);
+  const raw = exists ? readConfigDocument(selection.profilePath) : {};
   return selection.legacy
     ? legacyProfileFromRoot(raw, selection.profilePath)
-    : parseProfile(raw, selection.name, selection.profilePath, selection.credentialsPath);
+    : parseProfile(raw, selection.name, selection.profilePath, selection.credentialsPath, {
+        documentMissing: !exists && !selection.legacy && existsSync(dirname(selection.profilePath)),
+      });
 }
 
 export function resolveActiveProfile(configArgument: string | undefined, profileArgument: string | null): Profile {
@@ -173,21 +180,81 @@ export function resolveActiveProfile(configArgument: string | undefined, profile
 }
 
 export interface ProfileSummary {
+  schemaVersion: 1 | 2;
   name: string;
-  servers: Record<string, string>;
+  connections: Record<string, ConnectionKind>;
+  servers?: Record<string, string>;
   hasGrafana: boolean;
   hasKubernetes: boolean;
   hasNamespaceScope: boolean;
   isDefault: boolean;
   isCurrent: boolean;
   credentials: CredentialsFileState;
+  grafanaCredentials: GrafanaCredentialsInfo | null;
+  warnings: ConfigWarning[];
+  warningCount: number;
+}
+
+function collectProfileCredentialWarnings(
+  profile: Profile,
+  primaryPath: string,
+  primarySnapshot: ReturnType<typeof readJsonSnapshot>,
+) {
+  const warnings: ConfigWarning[] = [];
+  const seen = new Set<string>();
+  const add = (warning: ConfigWarning | null) => {
+    if (!warning) return;
+    const key = `${warning.code}:${warning.suggestion ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    warnings.push(warning);
+  };
+  add(credentialsFileWarning(primarySnapshot, profile.schemaVersion));
+  const needsProfileFile =
+    primaryPath !== profile.credentialsFile &&
+    (Object.keys(profile.mongodb).length > 0 || profile.kubernetes?.ssh || Object.keys(profile.servers).length > 0);
+  if (needsProfileFile) {
+    add(credentialsFileWarning(readJsonSnapshot(profile.credentialsFile), profile.schemaVersion));
+  }
+  return warnings;
+}
+
+function profileCredentialsSummary(profile: Profile): {
+  credentials: CredentialsFileState;
+  grafanaCredentials: GrafanaCredentialsInfo | null;
+  warnings: ConfigWarning[];
+} {
+  const path = profile.grafana?.credentialsFile ?? profile.credentialsFile;
+  const snapshot = readJsonSnapshot(path);
+  const warnings = collectProfileCredentialWarnings(profile, path, snapshot);
+  if (profile.grafana !== null) {
+    const inspection = inspectGrafanaCredentialsFromSnapshot(
+      snapshot,
+      profile.grafana.credentialsKey,
+      profile.schemaVersion,
+    );
+    if (inspection.fileState === null) {
+      throw new ToolError('config_invalid', `Файл учётных данных ${path} недоступен для проверки состояния.`);
+    }
+    return { credentials: inspection.fileState, grafanaCredentials: inspection.info, warnings };
+  }
+  const fileState = credentialsFileState(snapshot);
+  if (fileState === null) {
+    throw new ToolError('config_invalid', `Файл учётных данных ${path} недоступен для проверки состояния.`);
+  }
+  return { credentials: fileState, grafanaCredentials: null, warnings };
 }
 
 export function summarizeProfiles(
   configArgument?: string,
   profileArgument: string | null = null,
   rootPath?: string,
-): { profiles: ProfileSummary[]; defaultProfile: string | null; currentProfile: string } {
+): {
+  profiles: ProfileSummary[];
+  defaultProfile: string | null;
+  currentProfile: string;
+  warnings: ConfigWarning[];
+} {
   const discovery = discoverProfiles(rootPath ?? configArgument);
   const profiles = discovery.legacyProfile
     ? [discovery.legacyProfile]
@@ -197,15 +264,31 @@ export function summarizeProfiles(
   return {
     defaultProfile,
     currentProfile,
-    profiles: profiles.map((profile) => ({
-      name: profile.name,
-      servers: Object.fromEntries(Object.entries(profile.servers).map(([name, server]) => [name, server.kind])),
-      hasGrafana: profile.grafana !== null,
-      hasKubernetes: profile.kubernetes !== null,
-      hasNamespaceScope: profile.namespaceScope !== null,
-      isDefault: profile.name === defaultProfile,
-      isCurrent: profile.name === currentProfile,
-      credentials: credentialsFileState(profile.grafana?.credentialsFile ?? profile.credentialsFile),
-    })),
+    warnings: discovery.rootWarnings,
+    profiles: profiles.map((profile) => {
+      const { credentials, grafanaCredentials, warnings: credentialWarnings } = profileCredentialsSummary(profile);
+      const warnings = [...profile.warnings, ...credentialWarnings];
+      return {
+        schemaVersion: profile.schemaVersion,
+        name: profile.name,
+        connections: Object.fromEntries(
+          Object.entries(profile.connections).map(([name, connection]) => [name, connection.kind]),
+        ),
+        ...(profile.schemaVersion === 1
+          ? {
+              servers: Object.fromEntries(Object.entries(profile.servers).map(([name, server]) => [name, server.kind])),
+            }
+          : {}),
+        hasGrafana: profile.grafana !== null,
+        hasKubernetes: profile.kubernetes !== null,
+        hasNamespaceScope: profile.namespaceScope !== null,
+        isDefault: profile.name === defaultProfile,
+        isCurrent: profile.name === currentProfile,
+        credentials,
+        grafanaCredentials,
+        warnings,
+        warningCount: warnings.length,
+      };
+    }),
   };
 }

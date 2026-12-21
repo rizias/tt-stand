@@ -8,8 +8,12 @@ import { type MongoAccess } from '../src/profile.ts';
 
 const state = vi.hoisted(() => ({ tunnelClosed: vi.fn(async () => undefined) }));
 
-vi.mock('../src/credentials.ts', () => ({ readServerCredentials: () => ({}) }));
-vi.mock('../src/mongo/tunnel.ts', () => ({
+vi.mock('../src/profileCredentials.ts', () => ({
+  selectedSecrets: () => ({}),
+  selectConnectionSecrets: () => ({ schemaVersion: 2, record: {} }),
+  assertMongoUsernameForPassword: () => undefined,
+}));
+vi.mock('../src/ssh/tunnel.ts', () => ({
   openSshTunnel: async () => ({
     proxyHost: '127.0.0.1',
     proxyPort: 1,

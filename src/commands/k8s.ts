@@ -1,3 +1,6 @@
+import { readJsonSnapshot } from '../configJson.ts';
+import { selectConnectionSecrets } from '../profileCredentials.ts';
+import type { SshConfig } from '../ssh/tunnel.ts';
 import { INCOMPLETENESS_REASONS, type ToolError } from '../errors.ts';
 import { runAction } from '../k8s/actions.ts';
 import { classifyK8sError, type K8sCommand } from '../k8s/errors.ts';
@@ -49,11 +52,23 @@ function failureDescription(
   return `${error.message} Ресурс ${String(echo.resource ?? command.action)}, namespace ${namespace}.`;
 }
 
+function kubeSsh(profile: Profile): SshConfig | undefined {
+  const access = profile.kubernetes;
+  if (!access?.ssh) return;
+  const key = access.credentialsKey!;
+  const path = profile.credentialsFile;
+  const { record } = selectConnectionSecrets(readJsonSnapshot(path), path, key, profile.name, 'kubernetes');
+  return { ...access.ssh, field: `connections.${key}.ssh`, passphrase: record.ssh?.passphrase };
+}
+
 export async function runK8sCommand(
   profile: Profile,
   command: K8sCommand,
-  makeSession: (configured: string | null, context: string | null) => K8sSessionLike = (configured, context) =>
-    new K8sSession(configured, context),
+  makeSession: (configured: string | null, context: string | null, ssh?: SshConfig) => K8sSessionLike = (
+    configured,
+    context,
+    ssh,
+  ) => new K8sSession(configured, context, ssh),
 ): Promise<ToolResponse> {
   const commandName = `k8s ${command.action}`;
   const echo = baseEcho(commandName) as Echo & Record<string, unknown>;
@@ -67,7 +82,7 @@ export async function runK8sCommand(
       assertInScope(command.namespace, profile.namespaceScope, profile.name, source);
     }
     const kubernetes = requireKubernetes(profile);
-    session = makeSession(kubernetes.kubeconfig, kubernetes.context);
+    session = makeSession(kubernetes.kubeconfig, kubernetes.context, kubeSsh(profile));
     Object.assign(echo, session.metadata);
 
     const outcome = await runAction(session, command, (namespace) => {
@@ -110,5 +125,7 @@ export async function runK8sCommand(
       errorClass: error.errorClass,
       error: failureDescription(error, echo, command, session),
     };
+  } finally {
+    await session?.close?.();
   }
 }

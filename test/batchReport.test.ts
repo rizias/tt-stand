@@ -328,6 +328,7 @@ test('batch отвергает HTTP groupFields до загрузки профи
           'batch',
           '--config',
           join(root, 'missing-config.json'),
+          '--json',
           '--file',
           join(root, 'plan.json'),
           '--view',

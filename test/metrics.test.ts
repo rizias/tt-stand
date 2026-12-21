@@ -13,6 +13,7 @@ const credentials = {
 
 const datasource: Datasource = {
   uid: 'prom-uid',
+  publicUid: 'prom-uid',
   name: 'Prometheus',
   type: 'prometheus',
   candidates: [],

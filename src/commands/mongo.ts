@@ -1,21 +1,20 @@
 import type { ParsedValues } from '../cli/args.ts';
-import { INCOMPLETENESS_REASONS, ToolError } from '../errors.ts';
+import { INCOMPLETENESS_REASONS, ArgumentError, ToolError } from '../errors.ts';
 import { executeMongoRead } from '../mongo/execute.ts';
 import { prepareMongoRead, type PreparedMongoRead } from '../mongo/prepare.ts';
-import { requireMongo, type MongoAccess, type Profile } from '../profile.ts';
+import { requireMongo, type Profile } from '../profile.ts';
 import { resolveActiveProfile } from '../profiles.ts';
 import { resolveQuery } from '../queryFile.ts';
 import { ECHO_CONSTANTS, localEcho, type Echo, type ToolResponse } from '../response.ts';
 
-function mongoTarget(profile: Profile, prepared: PreparedMongoRead, values: ParsedValues): MongoAccess {
+function mongoDatabase(prepared: PreparedMongoRead, database: string | undefined): string | undefined {
   if (prepared.databaseMode === 'admin') {
-    if (values.database !== undefined && values.database !== 'admin') {
-      throw new ToolError('bad_request', 'Команда listDatabases выполняется в базе admin.');
+    if (database !== undefined && database !== 'admin') {
+      throw new ArgumentError('Команда listDatabases выполняется в базе admin.');
     }
-    return requireMongo(profile, values.server, 'admin');
+    return 'admin';
   }
-  const fallback = prepared.databaseMode === 'selected-or-admin' ? 'admin' : undefined;
-  return requireMongo(profile, values.server, values.database, fallback);
+  return database;
 }
 
 export async function runMongoCommand(
@@ -37,12 +36,14 @@ export async function runMongoCommand(
     echo.query = resolved.query;
     echo.queryFile = resolved.queryFile;
     if (resolved.query === null) {
-      throw new ToolError('bad_request', 'Передайте документ команды MongoDB через --query или --query-file.');
+      throw new ArgumentError('Передайте документ команды MongoDB через --query или --query-file.');
     }
     const prepared = prepareMongoRead(resolved.query);
+    const database = mongoDatabase(prepared, values.database);
     const profile = loadProfile();
     echo.profile = profile.name;
-    const target = mongoTarget(profile, prepared, values);
+    const fallback = prepared.databaseMode === 'selected-or-admin' ? 'admin' : undefined;
+    const target = requireMongo(profile, values.server, database, fallback);
     Object.assign(echo, {
       server: target.serverName,
       database: target.database,

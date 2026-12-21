@@ -9,14 +9,14 @@ const TWO_WORD_GROUPS = new Set(['logs', 'metrics', 'k8s', 'config']);
 
 const COMMAND_FLAGS: Record<string, readonly string[]> = {
   batch: ['file', 'out', 'start', 'end', 'view', 'baseline'],
-  'logs query': ['query', 'query-file', 'start', 'end', 'limit'],
-  'logs search': ['value', 'start', 'end', 'limit'],
-  'logs http': ['query', 'query-file', 'value', 'start', 'end', 'limit'],
-  'logs fields': ['field', 'query', 'query-file', 'start', 'end', 'limit'],
-  'metrics query': ['query', 'query-file', 'start', 'end', 'step'],
-  'metrics instant': ['query', 'query-file', 'time'],
-  'metrics labels': ['label', 'match', 'start', 'end'],
-  'metrics series': ['match', 'start', 'end'],
+  'logs query': ['query', 'query-file', 'start', 'end', 'limit', 'datasource-uid'],
+  'logs search': ['value', 'start', 'end', 'limit', 'datasource-uid'],
+  'logs http': ['query', 'query-file', 'value', 'start', 'end', 'limit', 'datasource-uid'],
+  'logs fields': ['field', 'query', 'query-file', 'start', 'end', 'limit', 'datasource-uid'],
+  'metrics query': ['query', 'query-file', 'start', 'end', 'step', 'datasource-uid'],
+  'metrics instant': ['query', 'query-file', 'time', 'datasource-uid'],
+  'metrics labels': ['label', 'match', 'start', 'end', 'datasource-uid'],
+  'metrics series': ['match', 'start', 'end', 'datasource-uid'],
   'k8s get': ['namespace', 'name'],
   'k8s log': ['namespace', 'container', 'previous'],
   'k8s events': ['namespace'],
@@ -28,7 +28,8 @@ const COMMAND_FLAGS: Record<string, readonly string[]> = {
   'config profiles': [],
   token: ['value'],
   image: [],
-  env: [],
+  env: ['datasource-uid'],
+  datasources: [],
   init: ['for'],
 };
 
@@ -40,40 +41,36 @@ function commandKey(positionals: string[]): string {
   return group;
 }
 
-function commandPositionals(argv: string[]): string[] {
+function parsedInvocation(argv: string[]): { positionals: string[]; optionNames: string[] } | null {
   try {
-    return parseArgs({
+    const { positionals, tokens } = parseArgs({
       args: joinNegativeValues(argv),
       options: OPTIONS,
       allowPositionals: true,
       strict: true,
-    }).positionals;
+      tokens: true,
+    });
+    const optionNames: string[] = [];
+    const seen = new Set<string>();
+    for (const token of tokens) {
+      if (token.kind !== 'option' || seen.has(token.name)) continue;
+      seen.add(token.name);
+      optionNames.push(token.name);
+    }
+    return { positionals, optionNames };
   } catch {
-    return [];
+    return null;
   }
-}
-
-function passedFlagNames(argv: string[]): string[] {
-  const names: string[] = [];
-  const seen = new Set<string>();
-  for (const token of argv) {
-    if (!token.startsWith('--')) continue;
-    const eq = token.indexOf('=');
-    const name = eq === -1 ? token.slice(2) : token.slice(2, eq);
-    if (name.length === 0 || !(name in OPTIONS) || seen.has(name)) continue;
-    seen.add(name);
-    names.push(name);
-  }
-  return names;
 }
 
 export function computeIgnoredFlags(argv: string[]): string[] {
-  const key = commandKey(commandPositionals(argv));
-  const applicable = COMMAND_FLAGS[key];
-  if (applicable === undefined) return [];
-  const applicableSet = new Set(applicable);
+  const parsed = parsedInvocation(argv);
+  if (parsed === null) return [];
+  const key = commandKey(parsed.positionals);
+  if (!Object.hasOwn(COMMAND_FLAGS, key)) return [];
+  const applicableSet = new Set(COMMAND_FLAGS[key]);
   const ignored: string[] = [];
-  for (const name of passedFlagNames(argv)) {
+  for (const name of parsed.optionNames) {
     if (COMMON_FLAGS.has(name) || applicableSet.has(name)) continue;
     ignored.push(`--${name}`);
   }

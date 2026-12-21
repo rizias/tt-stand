@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, test } from 'vitest';
@@ -46,7 +46,13 @@ function fakeNpm(installExit = 0): NodeJS.ProcessEnv {
     ].join('\n'),
     { mode: 0o755 },
   );
-  return { ...homeEnv(home), [pathKey]: `${bin}${delimiter}${process.env[pathKey] ?? ''}` };
+  return {
+    ...homeEnv(home),
+    TT_STAND_CONFIG: join(home, '.tt-stand', 'config.json'),
+    TT_STAND_PROFILE: '',
+    TT_STAND_RUN: '',
+    [pathKey]: `${bin}${delimiter}${process.env[pathKey] ?? ''}`,
+  };
 }
 
 function npmCalls(): string[] {
@@ -102,6 +108,57 @@ test('update с лишним аргументом отказывает', async (
   const result = await tt(['update', 'now'], fakeNpm());
   assert.equal(result.code, 1);
   assert.match(result.stderr, /update не принимает аргументов/);
+  assert.deepEqual(npmCalls(), []);
+});
+
+test('update с лишним аргументом и --json возвращает ошибку без запуска npm и записи в журнал', async () => {
+  const env = fakeNpm();
+  for (const args of [
+    ['update', 'now', '--json'],
+    ['--json', 'update'],
+    ['update', '--unknown', '--help', '--json'],
+    ['update', '--json', '--', '--limit'],
+  ]) {
+    const result = await tt(args, env);
+    assert.equal(result.code, 1);
+    assert.equal(result.stderr, '');
+    const error = JSON.parse(result.stdout);
+    assert.equal(error.errorClass, 'bad_request');
+    assert.equal(error.command, 'update');
+    assert.deepEqual(error.echo.ignoredFlags, []);
+    assert.equal(error.echo.ignoredFlagsNote, null);
+    assert.equal(error.echo.journalRun, null);
+  }
+  const withFlag = await tt(['update', '--limit', '5', '--json'], env);
+  assert.equal(withFlag.code, 1);
+  assert.equal(withFlag.stderr, '');
+  const parsedWithFlag = JSON.parse(withFlag.stdout);
+  assert.equal(parsedWithFlag.errorClass, 'bad_request');
+  assert.deepEqual(parsedWithFlag.echo.ignoredFlags, []);
+  assert.equal(parsedWithFlag.echo.ignoredFlagsNote, null);
+  assert.deepEqual(npmCalls(), []);
+  assert.equal(existsSync(join(home, '.tt-stand', 'journal')), false);
+  assert.equal(existsSync(join(home, '.tt-stand', 'profiles')), false);
+});
+
+test('некорректный флаг перед словом update не принимается за update и пишет маскированный журнал', async () => {
+  const env = fakeNpm();
+  const cases = [
+    ['--password', 'update', '--json'],
+    ['--jsonx', 'update', '--json'],
+    ['--json=false', 'update', '--json'],
+    ['--json', '--profile', '--', 'update'],
+  ];
+  for (const args of cases) {
+    const result = await tt(args, env);
+    assert.equal(result.code, 1);
+    assert.equal(result.stderr, '');
+    const error = JSON.parse(result.stdout);
+    assert.equal(error.errorClass, 'bad_request');
+    assert.equal(error.command, '[некорректные аргументы скрыты]');
+    assert.deepEqual(error.echo.ignoredFlags, []);
+  }
+  assert.equal(readdirSync(join(home, '.tt-stand', 'journal')).length, cases.length);
   assert.deepEqual(npmCalls(), []);
 });
 

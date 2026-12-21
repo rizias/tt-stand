@@ -1,5 +1,5 @@
 import { BSON, type Document } from 'mongodb';
-import { ToolError } from '../errors.ts';
+import { ArgumentError, ToolError } from '../errors.ts';
 import { MONGO_COMMAND_NAMES, validateCommand, type ValidatedCommand } from './commands.ts';
 import { decodeMongoEjson } from './ejson.ts';
 import { EXPRESSION_NAMES } from './expressions.ts';
@@ -109,7 +109,7 @@ export function prepareMongoRead(source: string): PreparedMongoRead {
     return prepared;
   } catch (cause) {
     if (cause instanceof ToolError) throw cause;
-    throw new ToolError('bad_request', 'MongoDB query должен быть корректным JSON или Extended JSON без скриптов.');
+    throw new ArgumentError('MongoDB query должен быть корректным JSON или Extended JSON без скриптов.');
   }
 }
 

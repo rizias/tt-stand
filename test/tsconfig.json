@@ -5,5 +5,5 @@
     "noEmit": true,
     "allowJs": true
   },
-  "include": ["**/*.ts", "../src/mongo/socksv5.d.ts"]
+  "include": ["**/*.ts", "../src/ssh/socksv5.d.ts"]
 }

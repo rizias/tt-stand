@@ -59,3 +59,15 @@ test('путь настроек через знак равенства опре�
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('флаг --profile после разделителя -- не перенаправляет журнал в другой профиль', async () => {
+  const home = installation();
+  try {
+    const outcome = await tt(['logs', 'query', '--limit', '--', '--profile', 'второй'], homeEnv(home));
+    assert.equal(outcome.code, 1);
+    assert.equal(journalEntries(home, 'первый').length, 1);
+    assert.equal(journalEntries(home, 'второй').length, 0);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -4,6 +4,8 @@ export const ERROR_CLASSES = [
   'auth_failed',
   'datasource_list_forbidden',
   'datasource_not_found',
+  'datasource_ambiguous',
+  'logs_transport_unavailable',
   'timeout_client',
   'upstream_error',
   'metrics_query_rejected',
@@ -61,8 +63,20 @@ export class ToolError extends Error {
   }
 }
 
+export class ArgumentError extends ToolError {
+  constructor(message: string, errorClass: ErrorClass = 'bad_request', echo: Record<string, unknown> = {}) {
+    super(errorClass, message, undefined, echo);
+  }
+
+  override withEcho(patch: Record<string, unknown>): ArgumentError {
+    return new ArgumentError(this.message, this.errorClass, { ...this.echo, ...patch });
+  }
+}
+
 export const INCOMPLETENESS_REASONS = {
   truncatedByLimit: 'записей пришло ровно столько, сколько лимит — за лимитом могут быть ещё',
+  dsQueryDefaultMaxLines:
+    'маршрут /api/ds/query без явного --limit ограничен серверным потолком плагина — часть записей могла не войти',
   unparsableLines: 'часть строк ответа не разобрана',
   unknownEnvironment: 'для части записей namespace не определён: они помечены `unknown`',
   namespaceCatalogUnavailable: 'список namespace из хранилища получить не удалось',

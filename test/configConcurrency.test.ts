@@ -155,7 +155,8 @@ test('параллельный init именованных профилей со
   assert.equal(readFileSync(rootPath, 'utf8'), content);
   for (const name of ['first', 'second', 'third']) {
     const profile = JSON.parse(readFileSync(join(directory, 'profiles', name, 'profile.json'), 'utf8'));
-    assert.ok(profile.grafana);
-    assert.ok(profile.kubernetes);
+    assert.equal(profile.schemaVersion, 2);
+    assert.equal(profile.connections.grafana?.kind, 'grafana');
+    assert.equal(profile.connections.kubernetes?.kind, 'kubernetes');
   }
 });

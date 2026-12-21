@@ -12,6 +12,8 @@ const processTests = [
   'test/journalSecrecy.test.ts',
   'test/mongoIntegration.test.ts',
   'test/reportUx.test.ts',
+  'test/sshHttp.test.ts',
+  'test/sshKubernetes.test.ts',
   'test/update.test.ts',
 ];
 

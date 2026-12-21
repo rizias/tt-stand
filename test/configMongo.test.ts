@@ -46,9 +46,9 @@ test('MongoDB читается через прежний root --config и defaul
   const target = requireMongo(resolveActiveProfile(setup.rootPath, null));
   assert.equal(target.profileName, 'selected');
   assert.equal(target.database, 'example');
-  assert.equal(target.ssh.privateKeyPath, join(setup.profileDirectory, 'key'));
-  assert.equal(target.ssh.port, 22);
-  assert.equal(target.ssh.timeoutSeconds, 30);
+  assert.equal(target.ssh?.privateKeyPath, join(setup.profileDirectory, 'key'));
+  assert.equal(target.ssh?.port, 22);
+  assert.equal(target.ssh?.timeoutSeconds, 30);
   assert.equal(target.timeoutSeconds, 30);
 });
 
@@ -152,9 +152,9 @@ test('настройки MongoDB и журнала берутся из файл�
   const target = requireMongo(profile);
   assert.equal(target.database, 'example');
   assert.equal(target.uri, setup.servers.mongodb.uri);
-  assert.equal(target.ssh.host, setup.servers.ssh.host);
-  assert.equal(target.ssh.port, 22);
-  assert.equal(target.ssh.privateKeyPath, join(setup.profileDirectory, 'key'));
+  assert.equal(target.ssh?.host, setup.servers.ssh.host);
+  assert.equal(target.ssh?.port, 22);
+  assert.equal(target.ssh?.privateKeyPath, join(setup.profileDirectory, 'key'));
   assert.equal(profile.journalDirectory, join(setup.directory, 'journal'));
   assert.equal(Object.hasOwn(profile, 'description'), false);
   assert.equal(Object.hasOwn(profile.fieldSources, 'description'), false);
@@ -190,7 +190,7 @@ test('прежние Grafana и Kubernetes сосуществуют с MongoDB �
   assert.equal(requireKubernetes(profile).kubeconfig, normalizePath('./legacy-kubeconfig'));
   assert.deepEqual(profile.repositoryRoots, [normalizePath('./legacy-repository')]);
   assert.equal(profile.journalDirectory, normalizePath('./legacy-journal'));
-  assert.equal(requireMongo(profile).ssh.privateKeyPath, join(setup.profileDirectory, 'key'));
+  assert.equal(requireMongo(profile).ssh?.privateKeyPath, join(setup.profileDirectory, 'key'));
 });
 
 test('старые Grafana credentials и именованные MongoDB секреты читаются из одного JSON', () => {
@@ -449,9 +449,13 @@ test('явный config init --force восстанавливает профил
   writeFileSync(credentialsPath, secret);
   const rootBefore = readFileSync(setup.rootPath, 'utf8');
   await runConfigInit(setup.rootPath, true, 'selected');
-  const profile = JSON.parse(readFileSync(setup.profilePath, 'utf8')) as Record<string, unknown>;
+  const profile = JSON.parse(readFileSync(setup.profilePath, 'utf8')) as {
+    schemaVersion: number;
+    connections: Record<string, { kind: string }>;
+  };
   assert.equal(readFileSync(setup.rootPath, 'utf8'), rootBefore);
-  assert.ok(profile.grafana);
-  assert.ok(profile.kubernetes);
+  assert.equal(profile.schemaVersion, 2);
+  assert.equal(profile.connections.grafana?.kind, 'grafana');
+  assert.equal(profile.connections.kubernetes?.kind, 'kubernetes');
   assert.equal(readFileSync(credentialsPath, 'utf8'), secret);
 });

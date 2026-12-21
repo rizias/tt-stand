@@ -69,3 +69,9 @@ test('без allowMissing альтернативы для отсутствующ
   const filter = scopeExtraFilter(['stand-*'], 'kubernetes.pod_namespace');
   assert.ok(!filter?.includes('""'));
 });
+
+test('нулевой байт в образце не действует как wildcard', () => {
+  assert.equal(matchesScope('stand-1', ['\u0000']), false);
+  assert.equal(matchesScope('a\u0000b', ['a\u0000b']), true);
+  assert.equal(matchesScope('stand-1', ['stand-*']), true);
+});

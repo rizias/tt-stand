@@ -1,10 +1,13 @@
+import { withGrafana } from '../grafanaTransport.ts';
 import { join } from 'node:path';
 import { required, type ParsedValues } from '../cli/args.ts';
 import { buildLogsContext, executeLogs } from '../cli/dispatch.ts';
 import { buildMetricsContext, executeMetrics } from '../cli/dispatchMetrics.ts';
 import { failureResponse } from '../cli/failure.ts';
 import { computeIgnoredFlags, IGNORED_FLAGS_NOTE } from '../cli/ignoredFlags.ts';
-import { ToolError } from '../errors.ts';
+import { ArgumentError, ToolError } from '../errors.ts';
+import { parseLogsTimestampMs } from '../logsTime.ts';
+import type { Profile } from '../profile.ts';
 import { resolveActiveProfile } from '../profiles.ts';
 import { localEcho, type ToolResponse } from '../response.ts';
 import { BatchFiles, type StoredResponse } from './files.ts';
@@ -23,8 +26,23 @@ function onceSuccessful<T>(factory: () => Promise<T>): () => Promise<T> {
 }
 
 interface Getters {
-  metrics: () => ReturnType<typeof buildMetricsContext>;
-  logs: () => ReturnType<typeof buildLogsContext>;
+  metrics: (datasourceUid: string | null) => Promise<Awaited<ReturnType<typeof buildMetricsContext>>>;
+  logs: (datasourceUid: string | null) => Promise<Awaited<ReturnType<typeof buildLogsContext>>>;
+}
+
+function cachedByUid<T>(
+  factory: (datasourceUid: string | null) => Promise<T>,
+): (datasourceUid: string | null) => Promise<T> {
+  const cache = new Map<string, () => Promise<T>>();
+  return (datasourceUid) => {
+    const key = datasourceUid ?? '';
+    let getter = cache.get(key);
+    if (getter === undefined) {
+      getter = onceSuccessful(() => factory(datasourceUid));
+      cache.set(key, getter);
+    }
+    return getter();
+  };
 }
 
 function measured<T>(factory: () => Promise<T>, elapsed: { ms: number }): () => Promise<T> {
@@ -50,8 +68,14 @@ async function execute(
   try {
     response =
       request.kind === 'metrics'
-        ? await executeMetrics(request.operation, measured(getters.metrics, elapsed))
-        : await executeLogs(request.operation, measured(getters.logs, elapsed));
+        ? await executeMetrics(
+            request.operation,
+            measured(() => getters.metrics(request.datasourceUid), elapsed),
+          )
+        : await executeLogs(
+            request.operation,
+            measured(() => getters.logs(request.datasourceUid), elapsed),
+          );
   } catch (cause) {
     if (cause instanceof ToolError && cause.errorClass === 'output_write_failed') throw cause;
     response = failureResponse(cause, request.invocation.slice(0, 2).join(' '));
@@ -200,6 +224,27 @@ async function addReport(
   }
 }
 
+function validatePinnedPluginTimes(requests: PreparedRequest[], profile: Profile): void {
+  const mode = profile.grafana?.logsTransport;
+  if (mode !== 'plugin' && mode !== 'ds-query') return;
+  const nowMs = Date.now();
+  for (const item of requests) {
+    if (item.kind !== 'logs' || item.operation.action === 'fields') continue;
+    const { start, end } = item.operation.options;
+    if (parseLogsTimestampMs(start, nowMs) === null || parseLogsTimestampMs(end, nowMs) === null) {
+      const field = profile.grafana?.credentialsKey
+        ? `connections.${profile.grafana.credentialsKey}.logsTransport`
+        : 'grafana.logsTransport';
+      throw new ArgumentError(
+        `Пункт ${item.id}: режим ${field} = "${mode}" требует корректных границ периода ` +
+          '(--start и --end), приводимых к миллисекундам.',
+        'bad_request',
+        item.operation.known as unknown as Record<string, unknown>,
+      );
+    }
+  }
+}
+
 export async function runBatchCommand(
   values: ParsedValues,
   loadProfile = () => resolveActiveProfile(values.config, values.profile ?? null),
@@ -208,18 +253,30 @@ export async function runBatchCommand(
   const reportOptions = prepareReport(values, batch);
   const out = required(values.out, 'out');
   const profile = loadProfile();
+  validatePinnedPluginTimes(batch.requests, profile);
   const start = performance.now();
   const startedAt = new Date().toISOString();
   const files = new BatchFiles(out, batch, profile.name, startedAt);
   const trace = new BatchTrace(files.traceFile);
-  const getters = {
-    metrics: onceSuccessful(() => buildMetricsContext(values, trace.observer, profile)),
-    logs: onceSuccessful(() => buildLogsContext(values, trace.observer, profile)),
-  };
+  const batchValues = { ...values, 'datasource-uid': undefined };
   const results: StoredResponse[] = [];
   const outcome: Outcome = { manifest: null, report: null, storageError: null, reportError: null, storageErrors: [] };
   try {
-    await executeItems(batch.requests, getters, files, trace, results);
+    await withGrafana(
+      profile,
+      async (get) => {
+        const getters: Getters = {
+          metrics: cachedByUid((uid) =>
+            buildMetricsContext({ ...batchValues, 'datasource-uid': uid ?? undefined }, get(), profile),
+          ),
+          logs: cachedByUid((uid) =>
+            buildLogsContext({ ...batchValues, 'datasource-uid': uid ?? undefined }, get(), profile),
+          ),
+        };
+        await executeItems(batch.requests, getters, files, trace, results);
+      },
+      trace.observer,
+    );
   } catch (cause) {
     captureStorage(outcome, cause);
   }

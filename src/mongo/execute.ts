@@ -7,13 +7,15 @@ import {
   MongoServerError,
   type RunCommandCursor,
 } from 'mongodb';
-import { readServerCredentials } from '../credentials.ts';
+import { readJsonSnapshot } from '../configJson.ts';
+import { serverCredentialsSchemas } from '../configDefs.ts';
+import { assertMongoUsernameForPassword, selectConnectionSecrets, selectedSecrets } from '../profileCredentials.ts';
 import { ToolError } from '../errors.ts';
 import { type MongoAccess } from '../profile.ts';
-import { abortable } from './cancellation.ts';
+import { abortable } from '../cancellation.ts';
 import { canonicalMongoValue } from './ejson.ts';
 import { preparedCommand, type PreparedMongoRead } from './prepare.ts';
-import { openSshTunnel, type SshTunnel } from './tunnel.ts';
+import { openSshTunnel, type SshTunnel } from '../ssh/tunnel.ts';
 import { isDocument, numericValue } from './validation.ts';
 
 export interface MongoReadOutcome {
@@ -58,21 +60,66 @@ function safeError(cause: unknown, signal: AbortSignal): ToolError {
   );
 }
 
-function mongoClient(target: MongoAccess, tunnel: SshTunnel): MongoClient {
-  const credentials = readServerCredentials(target.credentialsFile, target.serverName, target.profileName, 'mongodb');
-  const username = credentials.username;
-  const password = credentials.password;
-  if (password && !username)
-    throw new ToolError(
-      'credentials_incomplete',
-      'Для пароля MongoDB требуется имя пользователя в записи сервера credentials.json.',
+function mongoSecrets(target: MongoAccess) {
+  const snapshot = readJsonSnapshot(target.credentialsFile);
+  if (target.sshServerName === undefined) {
+    const { schemaVersion, record } = selectConnectionSecrets(
+      snapshot,
+      target.credentialsFile,
+      target.serverName,
+      target.profileName,
+      'mongodb',
     );
+    assertMongoUsernameForPassword(
+      record,
+      target.credentialsFile,
+      target.serverName,
+      target.profileName,
+      schemaVersion,
+    );
+    return {
+      auth: record.username ? { username: record.username, password: record.password } : undefined,
+      passphrase: record.ssh?.passphrase,
+    };
+  }
+  const mongo = selectedSecrets(
+    snapshot,
+    target.credentialsFile,
+    target.serverName,
+    target.profileName,
+    serverCredentialsSchemas.mongodb,
+    1,
+  );
+  const ssh = selectedSecrets(
+    snapshot,
+    target.credentialsFile,
+    target.sshServerName,
+    target.profileName,
+    serverCredentialsSchemas.ssh,
+    1,
+  );
+  assertMongoUsernameForPassword(mongo, target.credentialsFile, target.serverName, target.profileName, 1);
+  return {
+    auth: mongo.username ? { username: mongo.username, password: mongo.password } : undefined,
+    passphrase: ssh.passphrase,
+  };
+}
+
+function mongoClient(
+  target: MongoAccess,
+  auth: ReturnType<typeof mongoSecrets>['auth'],
+  tunnel?: SshTunnel,
+): MongoClient {
   return new MongoClient(target.uri, {
-    proxyHost: tunnel.proxyHost,
-    proxyPort: tunnel.proxyPort,
-    proxyUsername: tunnel.proxyUsername,
-    proxyPassword: tunnel.proxyPassword,
-    auth: username ? { username, password } : undefined,
+    ...(tunnel
+      ? {
+          proxyHost: tunnel.proxyHost,
+          proxyPort: tunnel.proxyPort,
+          proxyUsername: tunnel.proxyUsername,
+          proxyPassword: tunnel.proxyPassword,
+        }
+      : {}),
+    auth,
     connectTimeoutMS: target.timeoutSeconds * 1000,
     serverSelectionTimeoutMS: target.timeoutSeconds * 1000,
     socketTimeoutMS: target.timeoutSeconds * 1000,
@@ -169,10 +216,16 @@ export async function executeMongoRead(
   let serverPartial = false;
   try {
     signal.throwIfAborted();
-    const ssh = readServerCredentials(target.credentialsFile, target.sshServerName, target.profileName, 'ssh');
-    tunnel = await openSshTunnel(target, ssh.passphrase, signal);
-    operationSignal = AbortSignal.any([signal, tunnel.signal]);
-    client = mongoClient(target, tunnel);
+    const { auth, passphrase } = mongoSecrets(target);
+    if (target.ssh) {
+      const field = target.sshServerName ? `servers.${target.sshServerName}` : `connections.${target.serverName}.ssh`;
+      tunnel = await openSshTunnel(
+        { ...target.ssh, passphrase, field, onForwardError: (error) => deadline.abort(error) },
+        signal,
+      );
+      operationSignal = AbortSignal.any([signal, tunnel.signal]);
+    }
+    client = mongoClient(target, auth, tunnel);
     client.on('commandSucceeded', (event) => {
       const reply: unknown = event.reply;
       if (

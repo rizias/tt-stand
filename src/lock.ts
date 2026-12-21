@@ -9,6 +9,13 @@ interface LockHolder {
 }
 
 const RETRIABLE = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']);
+const RENAME_TIMEOUT_MS = 2000;
+const OFF_TICK_ATTEMPTS = 5;
+const OFF_TICK_SPIN_MS = 2;
+const BACKOFF_MIN_MS = 20;
+const BACKOFF_SPAN_MS = 31;
+const PHASE_JITTER_MIN_MS = 1;
+const PHASE_JITTER_SPAN_MS = 4;
 
 function errorCode(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException).code;
@@ -18,16 +25,30 @@ function pause(milliseconds: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
+function spinPause(milliseconds: number): void {
+  const end = performance.now() + milliseconds;
+  let now = performance.now();
+  while (now < end) now = performance.now();
+}
+
 export function renameWithRetry(from: string, to: string): void {
-  const deadline = Date.now() + 1000;
-  for (;;) {
+  const deadline = performance.now() + RENAME_TIMEOUT_MS;
+  for (let attempt = 1; ; attempt += 1) {
     try {
       renameSync(from, to);
       return;
     } catch (error) {
-      const remaining = deadline - Date.now();
+      const remaining = deadline - performance.now();
       if (remaining <= 0 || !RETRIABLE.has(errorCode(error) ?? '')) throw error;
-      pause(Math.min(remaining, 20 + Math.floor(Math.random() * 31)));
+      if (attempt <= OFF_TICK_ATTEMPTS) {
+        spinPause(Math.min(remaining, OFF_TICK_SPIN_MS));
+        continue;
+      }
+      pause(Math.min(remaining, BACKOFF_MIN_MS + Math.floor(Math.random() * BACKOFF_SPAN_MS)));
+      const afterWait = deadline - performance.now();
+      if (afterWait > 0) {
+        spinPause(Math.min(afterWait, PHASE_JITTER_MIN_MS + Math.floor(Math.random() * PHASE_JITTER_SPAN_MS)));
+      }
     }
   }
 }
@@ -44,11 +65,11 @@ function temporaryPath(path: string): string {
   return join(dirname(path), `.tt-${process.pid}-${randomUUID()}.tmp`);
 }
 
-export function createFileExclusive(path: string, content: string): boolean {
+export function createFileExclusive(path: string, content: string, mode?: number): boolean {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = temporaryPath(path);
   try {
-    writeFileSync(temporary, content, { encoding: 'utf8', flag: 'wx' });
+    writeFileSync(temporary, content, { encoding: 'utf8', flag: 'wx', ...(mode === undefined ? {} : { mode }) });
     try {
       linkSync(temporary, path);
       return true;

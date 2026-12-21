@@ -1,6 +1,6 @@
 declare module '@mongodb-js/socksv5' {
   import { EventEmitter } from 'node:events';
-  import { type AddressInfo, type Server, type Socket } from 'node:net';
+  import { type AddressInfo, type Socket } from 'node:net';
 
   export interface SocksRequest {
     srcAddr: string;
@@ -10,7 +10,6 @@ declare module '@mongodb-js/socksv5' {
   }
 
   export interface SocksServer extends EventEmitter {
-    readonly _srv: Server;
     listen(port: number, host: string, callback: () => void): this;
     close(callback: (error?: Error) => void): this;
     address(): AddressInfo | string | null;

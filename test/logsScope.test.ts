@@ -13,6 +13,7 @@ const credentials: Credentials = {
 };
 const datasource: Datasource = {
   uid: 'ds',
+  publicUid: 'ds',
   name: 'фиктивный источник',
   type: 'victoriametrics-logs-datasource',
   candidates: [],

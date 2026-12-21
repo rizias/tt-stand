@@ -1,10 +1,10 @@
-import { ToolError } from '../errors.ts';
+import { ArgumentError, ToolError } from '../errors.ts';
 import { ECHO_CONSTANTS, type ToolResponse } from '../response.ts';
 import { decodeToken } from '../token.ts';
 
 export async function runTokenCommand(values: string[] = []): Promise<ToolResponse> {
   if (values.length > 1) {
-    throw new ToolError('bad_request', 'Для команды token параметр --value можно задать только один раз.');
+    throw new ArgumentError('Для команды token параметр --value можно задать только один раз.');
   }
   return tokenResponse(values[0] ?? (await readTokenFromStdin()));
 }

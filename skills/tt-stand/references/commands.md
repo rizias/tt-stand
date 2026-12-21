@@ -1,6 +1,9 @@
 # Команды tt-stand подробно
 
-MongoDB через SSH принимает стандартный JSON-документ команды через `mongo --query-file`.
+Команда `mongo --query-file` принимает стандартный JSON-документ MongoDB.
+В профиле v2 Grafana, Kubernetes и MongoDB подключаются напрямую или через вложенный
+`connections.<имя>.ssh`. Команда `batch` использует один туннель Grafana для всех пунктов.
+При ошибке SSH инструмент не повторяет запрос напрямую.
 Каталог коллекций, связанные документы, подсчёт, агрегации и параллельные агенты
 описаны в [mongodb.md](mongodb.md).
 
@@ -97,11 +100,13 @@ tt-stand metrics series  --match <селектор> [--match ...] [--start <вр
 в запрос вовсе, а умолчание выбирает сервер. Эхо называет каждый не заданный параметр
 и то, что его значение выбрал сервер.
 
-Источник метрик выбирается так же, как источник логов: запросом списка источников
-Grafana и выбором первого, чей тип входит в перечень `prometheus`,
-`victoriametrics-metrics-datasource`, `victoriametrics-datasource` — все три типа
-посредника, отдающего HTTP API Prometheus. Явный выбор — настройка профиля
-`grafana.metricsDatasourceUid`, описана в [configuration.md](configuration.md).
+Источник метрик выбирается по типу: запросом списка источников Grafana среди `prometheus`,
+`victoriametrics-metrics-datasource` и `victoriametrics-datasource`. При нескольких подходящих
+источниках и отсутствии явного UID выбирается единственный кандидат с `isDefault: true`
+(иначе возвращается `datasource_ambiguous` со списком кандидатов). Посмотреть все доступные
+источники можно командой `tt-stand datasources`. Явный выбор на вызов — `--datasource-uid`,
+постоянный — настройка профиля `metricsDatasourceUid` (`grafana.metricsDatasourceUid` в схеме v1),
+описана в [configuration.md](configuration.md).
 
 Ответ сервера выводится как есть: поле `data` ответа сервера — в `data`, после
 фильтра области видимости namespace, если она задана в профиле; число рядов
@@ -229,14 +234,14 @@ tt-stand image example-api:1.2.3-<сорок шестнадцатеричных 
 ## Команды
 
 ```text
-tt-stand logs query  (--query <LogsQL> | --query-file <путь>) --start <время> --end <время> [--limit N]
-tt-stand logs search --value <значение> [--value ...] --start <время> --end <время> [--limit N]
-tt-stand logs http [--query <LogsQL> | --query-file <путь> | --value <значение> [--value ...]] --start <время> --end <время> [--limit N]
-tt-stand logs fields --field <имя> --start <время> --end <время> [--query <LogsQL> | --query-file <путь>] [--limit N]
-tt-stand metrics query   (--query <PromQL> | --query-file <путь>) --start <время> --end <время> [--step <шаг>]
-tt-stand metrics instant (--query <PromQL> | --query-file <путь>) [--time <время>]
-tt-stand metrics labels  [--label <имя>] [--match <селектор> ...] [--start <время>] [--end <время>]
-tt-stand metrics series  --match <селектор> [--match ...] [--start <время>] [--end <время>]
+tt-stand logs query  (--query <LogsQL> | --query-file <путь>) --start <время> --end <время> [--limit N] [--datasource-uid <uid>]
+tt-stand logs search --value <значение> [--value ...] --start <время> --end <время> [--limit N] [--datasource-uid <uid>]
+tt-stand logs http [--query <LogsQL> | --query-file <путь> | --value <значение> [--value ...]] --start <время> --end <время> [--limit N] [--datasource-uid <uid>]
+tt-stand logs fields --field <имя> --start <время> --end <время> [--query <LogsQL> | --query-file <путь>] [--limit N] [--datasource-uid <uid>]
+tt-stand metrics query   (--query <PromQL> | --query-file <путь>) --start <время> --end <время> [--step <шаг>] [--datasource-uid <uid>]
+tt-stand metrics instant (--query <PromQL> | --query-file <путь>) [--time <время>] [--datasource-uid <uid>]
+tt-stand metrics labels  [--label <имя>] [--match <селектор> ...] [--start <время>] [--end <время>] [--datasource-uid <uid>]
+tt-stand metrics series  --match <селектор> [--match ...] [--start <время>] [--end <время>] [--datasource-uid <uid>]
 tt-stand batch --file <пакет.json> --out <каталог> [--start <время>] [--end <время>] [--view <вид.json>] [--baseline <manifest.json>]
 tt-stand token [--value <токен>]
 tt-stand k8s get <ресурс> [--namespace <ns>] [--name <имя>]
@@ -245,17 +250,23 @@ tt-stand k8s events [--namespace <ns>]
 tt-stand k8s pods [--namespace <ns>]
 tt-stand k8s history <рабочая нагрузка> [--namespace <ns>]
 tt-stand image <образ или тег>
-tt-stand env
+tt-stand env [--datasource-uid <uid>]
+tt-stand datasources
 tt-stand mongo (--query <JSON> | --query-file <путь>) [--server <имя>] [--database <база>]
 tt-stand config [--json]
 tt-stand config init [--profile <имя>]
 tt-stand config profiles
 tt-stand init [путь к проекту] [--for <назначение>]
 tt-stand update
+tt-stand (--version | -v | --v)
 ```
 
-Общие флаги — `--human`, `--json`, `--config <путь к config.json>`, `--profile <имя>`. `--server` выбирает сервер MongoDB. Время — RFC 3339 либо
-относительное, например `--start -2d --end now`; значения уходят как даны.
+Общие флаги — `--human`, `--json`, `--config <путь к config.json>`, `--profile <имя>`. `--datasource-uid <uid>` выбирает источник Grafana на один вызов в командах `logs`, `env`, `metrics` и в пунктах `batch` (на корневом `batch` игнорируется). `--server` выбирает сервер MongoDB. Время — RFC 3339 либо
+относительное, например `--start -2d --end now`; исходное значение сохраняется в `echo`, для `proxy`, `field_values` и метрик уходит дословно, а для `/resources/export/logs` и `/api/ds/query` переводится в миллисекунды (`effectiveStartMs`/`effectiveEndMs`).
+
+Команда `env` запрашивает полный каталог namespace из хранилища логов без границ периода (к MongoDB она не относится).
+На большом хранилище такое сканирование может занимать около минуты. Для быстрой проверки доступа к Grafana и активных
+за период namespace используй `tt-stand logs fields --field kubernetes.pod_namespace --start -1h --end now`.
 
 ## Передача выражения запроса
 

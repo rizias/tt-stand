@@ -3,7 +3,7 @@ import { fieldValueNames, GrafanaClient } from '../grafana.ts';
 import { ECHO_CONSTANTS, type ToolResponse } from '../response.ts';
 import { scopeExtraFilter } from '../scope.ts';
 import type { LogsContext } from './logs.ts';
-import { datasourceEcho, fieldValuesWithEcho } from './logsEcho.ts';
+import { datasourceEcho, fieldValuesWithEcho, transportEcho } from './logsEcho.ts';
 
 export async function runEnv(context: LogsContext): Promise<ToolResponse> {
   const params = new URLSearchParams({ field: NAMESPACE_FIELD, query: '*' });
@@ -28,12 +28,13 @@ export async function runEnv(context: LogsContext): Promise<ToolResponse> {
     echo: {
       command: 'env',
       query: '*',
-      request: GrafanaClient.describeRequest('select/logsql/field_values', params),
+      request: result.meta?.request ?? GrafanaClient.describeRequest('select/logsql/field_values', params),
       start: null,
       end: null,
       limit: null,
       limitNote: ECHO_CONSTANTS.noLimit,
       ...datasourceEcho(context.datasource),
+      ...transportEcho(result.meta),
       recordsReturned: namespaces.length,
       hitLimit: false,
       unparsableLines: 0,

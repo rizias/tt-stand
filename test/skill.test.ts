@@ -157,3 +157,27 @@ test('рецепты нагрузки по записям входного се�
   assert.match(section, /У секретов читай\s+только имена/u);
   assert.match(section, /node_uname_info/);
 });
+
+test('шапка скилла содержит предметные триггеры и запрещает обход CLI', () => {
+  const description = skillEntry.match(/^description:\s*(.+)$/mu)?.[1] ?? '';
+  for (const trigger of ['логи', 'метрики', 'поды', 'рестарты', 'деплои', 'образа', 'MongoDB', 'JWT']) {
+    assert.match(description, new RegExp(trigger, 'iu'), `в description нет триггера «${trigger}»`);
+  }
+  assert.match(description, /kubectl/iu);
+  assert.match(description, /mongosh/iu);
+  assert.match(skillEntry, /Не ходи в обход через[\s\S]*kubectl[\s\S]*Grafana[\s\S]*mongosh[\s\S]*JWT/iu);
+});
+
+test('скилл поясняет полное сканирование в env и быструю альтернативу через logs fields', () => {
+  assert.match(skillEntry, /не MongoDB/iu);
+  assert.match(skillEntry, /logs fields --field kubernetes\.pod_namespace --start -1h --end now/);
+  assert.match(skill, /полное сканирование/iu);
+});
+
+test('скилл описывает datasources, схему v2 connections и logsTransportNote', () => {
+  assert.match(skillEntry, /datasources/u);
+  assert.match(skillEntry, /echo\.logsTransportNote/u);
+  assert.match(skillEntry, /connections\.<имя>\.kind/u);
+  assert.match(skill, /schemaVersion": 2/u);
+  assert.match(skill, /tt-stand datasources/u);
+});

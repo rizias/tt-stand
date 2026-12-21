@@ -115,7 +115,7 @@ test('init без флага и без терминала отвечает bad_r
   const copy = seedInstalledSkill(home, project);
   const registryBefore = readFileSync(join(home, '.tt-stand', 'skills-registry.json'), 'utf8');
   const projectBefore = treeSnapshot(project);
-  const result = await tt(['init', project], home);
+  const result = await tt(['init', project, '--json'], home);
   assert.equal(result.code, 1);
   const response = JSON.parse(result.stdout) as { errorClass: string; error: string };
   assert.equal(response.errorClass, 'bad_request');
@@ -144,12 +144,11 @@ test('обычная команда синхронизирует старую к
   assert.equal(readFileSync(note, 'utf8'), 'Локальные правила пользователя');
 });
 
-test('init с неизвестным инструментом отвечает bad_request', async () => {
+test('init называет неизвестный инструмент в stderr', async () => {
   const result = await tt(['init', project, '--for', 'vim'], home);
   assert.equal(result.code, 1);
-  const response = JSON.parse(result.stdout) as { errorClass: string; error: string };
-  assert.equal(response.errorClass, 'bad_request');
-  assert.match(response.error, /vim/);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /vim/);
   assert.equal(existsSync(join(project, '.vim')), false);
 });
 

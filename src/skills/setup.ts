@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { ToolError } from '../errors.ts';
+import { ArgumentError } from '../errors.ts';
 import { withFileLock, withFileLockAsync } from '../lock.ts';
 import { installSkills, maybeRefreshSkills } from './updater.ts';
 import type { Ask, ChosenTarget, InstallReport, TargetOption } from './updaterState.ts';
@@ -126,8 +126,7 @@ export function createAsk(terminal: Terminal, projectDir: string, tools?: readon
 
 export async function runInit(projectDir: string, tools?: readonly InitTool[]): Promise<InstallReport> {
   if (tools === undefined && !process.stdin.isTTY) {
-    throw new ToolError(
-      'bad_request',
+    throw new ArgumentError(
       'Ввод не терминал. Выберите назначение флагом --for agents для Codex или --for claude для Claude Code.',
     );
   }

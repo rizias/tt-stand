@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { expectString, readConfigDocument } from './configValues.ts';
+import { rootConfigSchema } from './configDefs.ts';
+import { readConfigDocument } from './configValues.ts';
 import { ToolError } from './errors.ts';
 import { normalizePath } from './paths.ts';
 
@@ -24,8 +25,14 @@ export function defaultConfigPath(): string {
 }
 
 export function resolveConfigPath(fromArgument?: string): string {
-  const candidate = fromArgument ?? process.env.TT_STAND_CONFIG;
-  return candidate ? normalizePath(candidate) : defaultConfigPath();
+  if (fromArgument !== undefined) {
+    if (fromArgument.trim().length === 0) {
+      throw new ToolError('config_invalid', 'Аргумент --config не может быть пустой строкой.');
+    }
+    return normalizePath(fromArgument);
+  }
+  const envPath = process.env.TT_STAND_CONFIG;
+  return envPath ? normalizePath(envPath) : defaultConfigPath();
 }
 
 export interface LoadedRootConfig {
@@ -45,7 +52,14 @@ export function loadRootConfig(fromArgument?: string): LoadedRootConfig {
     return { config: { ...DEFAULT_ROOT_CONFIG }, path, exists: false, raw: null };
   }
   const raw = readConfigDocument(path);
-  const defaultValue = raw.defaultProfile;
-  const defaultProfile = defaultValue === undefined ? null : expectString(defaultValue, 'defaultProfile', path);
-  return { config: { defaultProfile }, path, exists: true, raw };
+  const parsed = rootConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ToolError('config_invalid', `Поле defaultProfile в ${path} должно быть строкой`);
+  }
+  return {
+    config: { defaultProfile: parsed.data.defaultProfile ?? null },
+    path,
+    exists: true,
+    raw,
+  };
 }

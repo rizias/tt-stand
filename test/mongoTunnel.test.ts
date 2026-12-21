@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { openSshTunnel } from '../src/mongo/tunnel.ts';
+import { openSshTunnel } from '../src/ssh/tunnel.ts';
 import { type MongoAccess } from '../src/profile.ts';
 
 const state = vi.hoisted(() => ({
@@ -8,14 +8,15 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('node:fs/promises', () => ({ readFile: state.read }));
-vi.mock('../src/mongo/knownHosts.ts', () => ({ knownHostVerifier: () => () => true }));
+vi.mock('../src/ssh/knownHosts.ts', () => ({ knownHostVerifier: () => () => true }));
 vi.mock('ssh2', () => ({
+  default: {},
   Client: class {
     destroy = state.destroy;
   },
 }));
 
-const target: MongoAccess = {
+const target: Required<MongoAccess> = {
   profileName: 'fixture',
   serverName: 'mongodb',
   database: 'fixture',
@@ -43,7 +44,7 @@ test.each(['fixture-key', 'fixture-hosts'])('отмена завершает о�
   const delayedContents = Buffer.from('synthetic-file');
   state.read.mockImplementation(async (path) => (path === blockedPath ? pending : Buffer.from('synthetic-file')));
   const cancellation = new AbortController();
-  const request = openSshTunnel(target, undefined, cancellation.signal);
+  const request = openSshTunnel({ ...target.ssh, field: 'servers.ssh' }, cancellation.signal);
   try {
     await expect.poll(() => state.read.mock.calls.some(([path]) => path === blockedPath)).toBe(true);
     cancellation.abort();

@@ -143,3 +143,23 @@ test('logs search --query-file: файл не читается, ignoredFlags н�
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('неизвестная команда с именем из Object.prototype возвращает bad_request без падения', async () => {
+  const home = workspace();
+  try {
+    for (const command of ['constructor', 'toString']) {
+      const result = await tt([command, '--json'], homeEnv(home));
+      assert.equal(result.code, 1, result.stderr);
+      assert.equal(result.stderr, '');
+      const parsed = JSON.parse(result.stdout) as {
+        errorClass: string;
+        echo: { ignoredFlags: string[]; ignoredFlagsNote: string | null };
+      };
+      assert.equal(parsed.errorClass, 'bad_request');
+      assert.deepEqual(parsed.echo.ignoredFlags, []);
+      assert.equal(parsed.echo.ignoredFlagsNote, null);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

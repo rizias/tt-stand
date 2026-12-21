@@ -11,7 +11,13 @@ const credentials = {
   baseUrl: 'https://grafana.example.invalid',
 };
 
-const datasource: Datasource = { uid: 'prom-uid', name: 'Prometheus', type: 'prometheus', candidates: [] };
+const datasource: Datasource = {
+  uid: 'prom-uid',
+  publicUid: 'prom-uid',
+  name: 'Prometheus',
+  type: 'prometheus',
+  candidates: [],
+};
 
 function context(namespaceScope: string[] | null): MetricsContext {
   return {

@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { ToolError } from './errors.ts';
+import { ArgumentError } from './errors.ts';
 import { normalizePath } from './paths.ts';
 
 export function readQueryFile(path: string): string {
@@ -10,12 +10,12 @@ export function readQueryFile(path: string): string {
   } catch (cause) {
     const error = cause as NodeJS.ErrnoException;
     const reason = error.code === 'ENOENT' ? 'файл не найден' : error.message;
-    throw new ToolError('bad_request', `Файл выражения запроса не прочитан: ${resolved} (${reason}).`);
+    throw new ArgumentError(`Файл выражения запроса не прочитан: ${resolved} (${reason}).`);
   }
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    throw new ToolError('bad_request', `Файл выражения запроса не прочитан: ${resolved} (файл не в кодировке UTF-8).`);
+    throw new ArgumentError(`Файл выражения запроса не прочитан: ${resolved} (файл не в кодировке UTF-8).`);
   }
 }
 
@@ -26,8 +26,7 @@ export interface ResolvedQuery {
 
 export function resolveQuery(query: string | undefined, queryFile: string | undefined): ResolvedQuery {
   if (query !== undefined && queryFile !== undefined) {
-    throw new ToolError(
-      'bad_request',
+    throw new ArgumentError(
       `Заданы оба флага сразу: --query и --query-file ${normalizePath(queryFile)}. Выберите один способ передать выражение.`,
     );
   }

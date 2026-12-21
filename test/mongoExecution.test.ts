@@ -21,8 +21,12 @@ const state = vi.hoisted(() => ({
   openTunnel: vi.fn(),
 }));
 
-vi.mock('../src/credentials.ts', () => ({ readServerCredentials: () => ({}) }));
-vi.mock('../src/mongo/tunnel.ts', () => ({
+vi.mock('../src/profileCredentials.ts', () => ({
+  selectedSecrets: () => ({}),
+  selectConnectionSecrets: () => ({ schemaVersion: 2, record: {} }),
+  assertMongoUsernameForPassword: () => undefined,
+}));
+vi.mock('../src/ssh/tunnel.ts', () => ({
   openSshTunnel: async () => {
     state.openTunnel();
     return {

@@ -24,7 +24,13 @@ export class BatchTrace {
 
   private append(value: unknown): void {
     try {
-      writeSync(this.descriptor, JSON.stringify(value) + '\n', undefined, 'utf8');
+      const payload = Buffer.from(JSON.stringify(value) + '\n', 'utf8');
+      let offset = 0;
+      while (offset < payload.length) {
+        const written = writeSync(this.descriptor, payload, offset, payload.length - offset);
+        if (written <= 0) throw new Error('записано ноль байт');
+        offset += written;
+      }
     } catch (cause) {
       throw new ToolError('output_write_failed', `След обращений ${this.file} не записан: ${(cause as Error).message}`);
     }
@@ -33,8 +39,10 @@ export class BatchTrace {
   readonly observer: RequestObserver = (start) => {
     const operationId = this.activeId;
     const attempt = this.fetchAttempts + 1;
-    const phase = start.path === '/api/datasources' ? 'setup' : 'operation';
-    this.append({ event: 'started', phase, operationId, attempt, ...start });
+    const { phase: hintedPhase, ...publicStart } = start;
+    const phase =
+      hintedPhase ?? (start.method === 'GET' && start.path.endsWith('/api/datasources') ? 'setup' : 'operation');
+    this.append({ event: 'started', phase, operationId, attempt, ...publicStart });
     this.fetchAttempts = attempt;
     return (end) => this.append({ event: 'finished', phase, operationId, attempt, ...end });
   };

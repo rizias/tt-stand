@@ -1,11 +1,11 @@
-import { ToolError } from '../errors.ts';
+import { ArgumentError, ToolError } from '../errors.ts';
 
 export type DocumentValue = Record<string, unknown>;
 export type Rule = (value: unknown, path: string) => void;
 export type Fields = Readonly<Record<string, Rule>>;
 
 export function invalid(path: string, expected: string): never {
-  throw new ToolError('bad_request', `MongoDB ${path}: ${expected}.`);
+  throw new ArgumentError(`MongoDB ${path}: ${expected}.`);
 }
 
 export function isDocument(value: unknown): value is DocumentValue {

@@ -11,20 +11,23 @@ import { type MongoAccess } from '../../src/profile.ts';
 const username = 'fixture-reader-with-write-access';
 const password = 'fixture-mongodb-password';
 
-function generateKey(): { privateKey: string; parsed: ParsedKey } {
+function generateKey(passphrase?: string): { privateKey: string; parsed: ParsedKey } {
   const pair = generateKeyPairSync('rsa', {
     modulusLength: 2048,
-    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem', ...(passphrase ? { cipher: 'aes-256-cbc', passphrase } : {}) },
     publicKeyEncoding: { type: 'pkcs1', format: 'pem' },
   });
-  const parsed = utils.parseKey(pair.privateKey);
+  const parsed = utils.parseKey(pair.privateKey, passphrase);
   if (parsed instanceof Error) throw parsed;
   return { privateKey: pair.privateKey, parsed };
 }
 
 export interface MongoFixture {
   readonly directory: string;
-  readonly target: MongoAccess;
+  readonly target: Required<MongoAccess>;
+  readonly encrypted: Array<{ privateKeyPath: string; passphrase: string }>;
+  readonly directUri: string;
+  readonly auth: { username: string; password: string };
   readonly control: MongoClient;
   readonly forwarded: Array<{ host: string; port: number }>;
   readonly connections: Set<Connection>;
@@ -48,6 +51,15 @@ export async function createMongoFixture(): Promise<MongoFixture> {
   await control.connect();
   const hostKey = generateKey();
   const clientKey = generateKey();
+  const keys = [clientKey];
+  const encrypted = [];
+  for (const passphrase of ['fixture-alpha', 'fixture-beta']) {
+    const key = generateKey(passphrase);
+    const privateKeyPath = join(directory, passphrase.slice(-4) + '.pem');
+    await writeFile(privateKeyPath, key.privateKey);
+    keys.push(key);
+    encrypted.push({ privateKeyPath, passphrase });
+  }
   const connections = new Set<Connection>();
   const sockets = new Set<Socket>();
   const forwarded: Array<{ host: string; port: number }> = [];
@@ -58,13 +70,15 @@ export async function createMongoFixture(): Promise<MongoFixture> {
     connection.on('error', () => undefined);
     connection.once('close', () => connections.delete(connection));
     connection.on('authentication', (context) => {
-      if (context.method !== 'publickey' || !context.key.data.equals(clientKey.parsed.getPublicSSH())) {
+      const match =
+        context.method === 'publickey' ? keys.find((key) => context.key.data.equals(key.parsed.getPublicSSH())) : null;
+      if (context.method !== 'publickey' || !match) {
         context.reject();
         return;
       }
       if (
         context.signature &&
-        (!context.blob || !clientKey.parsed.verify(context.blob, context.signature, context.hashAlgo))
+        (!context.blob || !match.parsed.verify(context.blob, context.signature, context.hashAlgo))
       ) {
         context.reject();
         return;
@@ -108,7 +122,7 @@ export async function createMongoFixture(): Promise<MongoFixture> {
   );
   await writeFile(credentialsFile, JSON.stringify({ ssh: {}, mongodb: { username, password } }));
   const seedPort = mongo.servers[0]!.instanceInfo!.port;
-  const target: MongoAccess = {
+  const target: Required<MongoAccess> = {
     profileName: 'fixture',
     serverName: 'mongodb',
     sshServerName: 'ssh',
@@ -127,6 +141,9 @@ export async function createMongoFixture(): Promise<MongoFixture> {
   };
   return {
     directory,
+    encrypted,
+    directUri: mongo.getUri('admin'),
+    auth: { username, password },
     target,
     control,
     forwarded,

@@ -25,6 +25,12 @@ export interface Echo {
   serverChosen?: string[];
   datasourceType?: string | null;
   datasourceUid?: string | null;
+  datasourceCandidates?: Array<{ uid: string; name: string; type: string; isDefault?: boolean }>;
+  logsTransport?: string;
+  logsTransportDeclared?: string;
+  logsTransportNote?: string | null;
+  effectiveStartMs?: number | null;
+  effectiveEndMs?: number | null;
   seriesWithoutNamespace?: number;
   valuesHiddenByScope?: number;
   kubeconfig?: string;
@@ -162,6 +168,19 @@ function dataLines(data: unknown, logRecord: boolean): string[] {
   return [JSON.stringify(data, null, 2), ''];
 }
 
+function formatEchoItem(item: unknown): string {
+  if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+    const candidate = item as { name?: unknown; uid?: unknown; type?: unknown; isDefault?: unknown };
+    if (typeof candidate.uid === 'string' && typeof candidate.name === 'string') {
+      const def = candidate.isDefault === true ? ', default' : '';
+      const type = typeof candidate.type === 'string' ? `, ${candidate.type}` : '';
+      return `${candidate.name} (uid: ${candidate.uid}${type}${def})`;
+    }
+    return JSON.stringify(item);
+  }
+  return String(item);
+}
+
 function echoLines(echo: Echo): string[] {
   const shape = echo as unknown as Record<string, unknown>;
   const lines = ['Что фактически выполнено:'];
@@ -169,7 +188,8 @@ function echoLines(echo: Echo): string[] {
     const value = shape[key];
     if (value === null || value === undefined) continue;
     if (Array.isArray(value) && value.length === 0) continue;
-    lines.push(`  ${label}: ${Array.isArray(value) ? value.join(', ') : String(value)}`);
+    const text = Array.isArray(value) ? value.map(formatEchoItem).join(', ') : String(value);
+    lines.push(`  ${label}: ${text}`);
   }
   return lines;
 }
@@ -179,6 +199,17 @@ function mongoDataLines(data: unknown): string[] {
   return [JSON.stringify(data, null, 2), ''];
 }
 
+function hintLines(summary: unknown): string[] {
+  if (!summary || typeof summary !== 'object') return [];
+  const hint = (summary as Record<string, unknown>).hint;
+  if (typeof hint !== 'string' || hint.trim().length === 0) return [];
+  return [`Подсказка: ${hint}`, ''];
+}
+
+function appendLines(target: string[], items: string[]): void {
+  for (const item of items) target.push(item);
+}
+
 export function renderHuman(response: ToolResponse): string {
   const lines: string[] = [];
 
@@ -186,12 +217,14 @@ export function renderHuman(response: ToolResponse): string {
     lines.push(`ОШИБКА [${response.errorClass}]: ${response.error}`, '');
   }
 
-  lines.push(...environmentLines(response.summary));
+  appendLines(lines, environmentLines(response.summary));
   const logRecord = ['logs query', 'logs search', 'logs http'].includes(response.command);
-  lines.push(
-    ...(response.echo.command === 'mongo' ? mongoDataLines(response.data) : dataLines(response.data, logRecord)),
+  appendLines(
+    lines,
+    response.echo.command === 'mongo' ? mongoDataLines(response.data) : dataLines(response.data, logRecord),
   );
-  lines.push(...echoLines(response.echo));
+  appendLines(lines, hintLines(response.summary));
+  appendLines(lines, echoLines(response.echo));
   lines.push('', `Результат полон: ${response.incomplete ? 'нет' : 'да'}`);
   for (const reason of response.incompleteReasons) lines.push(`  — ${reason}`);
 
@@ -208,6 +241,12 @@ const ECHO_LABELS: Array<[string, string]> = [
   ['limitNote', 'о лимите'],
   ['datasource', 'источник данных'],
   ['datasourceNote', 'об источнике'],
+  ['datasourceCandidates', 'кандидаты источника'],
+  ['logsTransport', 'маршрут логов'],
+  ['logsTransportDeclared', 'режим маршрута'],
+  ['logsTransportNote', 'о маршруте логов'],
+  ['effectiveStartMs', 'начало периода (мс)'],
+  ['effectiveEndMs', 'конец периода (мс)'],
   ['recordsReturned', 'возвращено записей'],
   ['hitLimit', 'упёрлось в лимит'],
   ['unparsableLines', 'нечитаемых строк'],

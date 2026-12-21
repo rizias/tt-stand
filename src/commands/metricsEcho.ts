@@ -33,9 +33,33 @@ export function metricsDatasourceNote(datasource: Datasource): string | null {
   if (datasource.candidates.length === 1) {
     return 'источник выбран автоматически: единственный подходящий по типу';
   }
-  return `подходящих источников несколько (${datasource.candidates
-    .map((item) => `${item.name} (${item.type})`)
-    .join(', ')}), взят первый; задать явно — grafana.metricsDatasourceUid`;
+  const listed = datasource.candidates.map((item) => `${item.name} (${item.type})`).join(', ');
+  if (datasource.selectedByDefault) {
+    return (
+      `подходящих источников несколько (${listed}), выбран единственный помеченный по умолчанию ` +
+      `(${datasource.name}); задать явно — --datasource-uid или grafana.metricsDatasourceUid`
+    );
+  }
+  return (
+    `подходящих источников несколько (${listed}), взят первый; ` +
+    'задать явно — --datasource-uid или grafana.metricsDatasourceUid'
+  );
+}
+
+function datasourceEcho(datasource: Datasource): {
+  datasource: string;
+  datasourceType: string | null;
+  datasourceUid: string;
+  datasourceNote: string | null;
+  datasourceCandidates?: Datasource['candidates'];
+} {
+  return {
+    datasource: datasource.name,
+    datasourceType: datasource.type,
+    datasourceUid: datasource.publicUid,
+    datasourceNote: metricsDatasourceNote(datasource),
+    ...(datasource.candidates.length > 1 ? { datasourceCandidates: datasource.candidates } : {}),
+  };
 }
 
 export async function callWithEcho<T>(
@@ -50,17 +74,14 @@ export async function callWithEcho<T>(
     throw cause.withEcho({
       query: fields.query,
       queryFile: fields.queryFile,
-      match: fields.match,
-      label: fields.label,
-      start: fields.start,
-      end: fields.end,
-      step: fields.step,
-      time: fields.time,
+      ...(fields.match !== null ? { match: fields.match } : {}),
+      ...(fields.label !== null ? { label: fields.label } : {}),
+      ...(fields.start !== null ? { start: fields.start } : {}),
+      ...(fields.end !== null ? { end: fields.end } : {}),
+      ...(fields.step !== null ? { step: fields.step } : {}),
+      ...(fields.time !== null ? { time: fields.time } : {}),
       serverChosen: fields.serverChosen,
-      datasource: context.datasource.name,
-      datasourceType: context.datasource.type,
-      datasourceUid: context.datasource.uid,
-      datasourceNote: metricsDatasourceNote(context.datasource),
+      ...datasourceEcho(context.datasource),
       profile: context.profile,
       namespaceScope: context.namespaceScope,
       limit: null,
@@ -158,8 +179,7 @@ export function buildMetricsResponse(input: BuildResponseInput): ToolResponse {
     end: input.echo.end,
     limit: null,
     limitNote: METRICS_LIMIT_NOTE,
-    datasource: datasource.name,
-    datasourceNote: metricsDatasourceNote(datasource),
+    ...datasourceEcho(datasource),
     recordsReturned,
     hitLimit: false,
     unparsableLines: 0,
@@ -175,8 +195,6 @@ export function buildMetricsResponse(input: BuildResponseInput): ToolResponse {
     step: input.echo.step,
     time: input.echo.time,
     serverChosen: input.echo.serverChosen,
-    datasourceType: datasource.type,
-    datasourceUid: datasource.uid,
     seriesWithoutNamespace: input.seriesWithoutNamespace,
     valuesHiddenByScope: input.valuesHiddenByScope,
   };

@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { ToolError } from '../errors.ts';
+import { ArgumentError, ToolError } from '../errors.ts';
 import { normalizePath } from '../paths.ts';
 import { renderJson, type ToolResponse } from '../response.ts';
 import type { PreparedBatch } from './plan.ts';
@@ -32,7 +32,7 @@ export class BatchFiles {
     try {
       mkdirSync(this.directory, { recursive: true });
       if (readdirSync(this.directory).length !== 0) {
-        throw new ToolError('bad_request', `Каталог результата должен быть новым или пустым: ${this.directory}`);
+        throw new ArgumentError(`Каталог результата должен быть новым или пустым: ${this.directory}`);
       }
       mkdirSync(join(this.directory, 'responses'));
     } catch (cause) {

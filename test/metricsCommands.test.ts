@@ -12,7 +12,7 @@ const credentials = {
 };
 
 function datasource(candidates: Datasource['candidates'] = []): Datasource {
-  return { uid: 'prom-uid', name: 'Prometheus', type: 'prometheus', candidates };
+  return { uid: 'prom-uid', publicUid: 'prom-uid', name: 'Prometheus', type: 'prometheus', candidates };
 }
 
 function context(namespaceScope: string[] | null, ds: Datasource = datasource()): MetricsContext {
@@ -238,7 +238,13 @@ test('датасорс задан в конфигурации — заметка
   const captured: Captured[] = [];
   const restore = stubJson({ status: 'success', data: { resultType: 'matrix', result: [] } }, captured);
   try {
-    const explicit: Datasource = { uid: 'fixed', name: 'задан в конфигурации', type: null, candidates: [] };
+    const explicit: Datasource = {
+      uid: 'fixed',
+      publicUid: 'fixed',
+      name: 'задан в конфигурации',
+      type: null,
+      candidates: [],
+    };
     const response = await runMetricsQuery(context(null, explicit), {
       query: 'x',
       queryFile: null,
@@ -254,14 +260,17 @@ test('датасорс задан в конфигурации — заметка
   }
 });
 
-test('несколько подходящих источников — заметка называет остальных с типами', async () => {
+test('несколько подходящих источников с isDefault — заметка называет выбранный и остальных', async () => {
   const captured: Captured[] = [];
   const restore = stubJson({ status: 'success', data: { resultType: 'matrix', result: [] } }, captured);
   try {
-    const ds = datasource([
-      { uid: 'a', name: 'первый', type: 'prometheus' },
-      { uid: 'b', name: 'второй', type: 'victoriametrics-metrics-datasource' },
-    ]);
+    const ds: Datasource = {
+      ...datasource([
+        { uid: 'a', name: 'первый', type: 'prometheus', isDefault: false },
+        { uid: 'b', name: 'второй', type: 'victoriametrics-metrics-datasource', isDefault: true },
+      ]),
+      selectedByDefault: true,
+    };
     const response = await runMetricsQuery(context(null, ds), {
       query: 'x',
       queryFile: null,
@@ -273,7 +282,8 @@ test('несколько подходящих источников — заме�
     assert.match(echo.datasourceNote as string, /^подходящих источников несколько/);
     assert.match(echo.datasourceNote as string, /первый \(prometheus\)/);
     assert.match(echo.datasourceNote as string, /второй \(victoriametrics-metrics-datasource\)/);
-    assert.match(echo.datasourceNote as string, /grafana.metricsDatasourceUid/);
+    assert.match(echo.datasourceNote as string, /помеченный по умолчанию/);
+    assert.match(echo.datasourceNote as string, /grafana\.metricsDatasourceUid/);
   } finally {
     restore();
   }

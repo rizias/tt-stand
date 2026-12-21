@@ -1,25 +1,21 @@
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { type FieldValue, type Server, type ServerKind } from './configSchemas.ts';
-import { expectString, expectStringList, expectTable } from './configValues.ts';
+import { dirname, isAbsolute, join, relative } from 'node:path';
+import {
+  collectProfileWarnings,
+  profileRootSchema,
+  type ConfigWarning,
+  type ConnectionKind,
+  type LogsTransportMode,
+  type SshAccess,
+} from './configDefs.ts';
+import { type FieldValue } from './configSchemas.ts';
+import { isPlainObject } from './configValues.ts';
 import { ToolError } from './errors.ts';
 import { normalizePath } from './paths.ts';
-import { legacyGrafana, legacyKubernetes } from './profileLegacy.ts';
-import { parseServers } from './profileServers.ts';
+import { parseConnections, type GrafanaAccess, type KubernetesAccess } from './profileConnections.ts';
+import { profileIssue } from './profileServers.ts';
 import { type NamespaceScope, parseScope } from './scope.ts';
-
-export interface GrafanaAccess {
-  baseUrl: string | null;
-  timeoutSeconds: number | null;
-  datasourceUid: string | null;
-  metricsDatasourceUid: string | null;
-  credentialsFile: string;
-}
-
-export interface KubernetesAccess {
-  kubeconfig: string | null;
-  context: string | null;
-}
+export type { ConfigWarning, ConnectionKind, LogsTransportMode, GrafanaAccess, KubernetesAccess };
 
 export interface MongoAccess {
   profileName: string;
@@ -27,34 +23,34 @@ export interface MongoAccess {
   database: string;
   uri: string;
   credentialsFile: string;
-  sshServerName: string;
+  sshServerName?: string;
   timeoutSeconds: number;
-  ssh: {
-    host: string;
-    port: number;
-    username: string;
-    privateKeyPath: string;
-    knownHostsPath: string;
-    timeoutSeconds: number;
-  };
+  ssh?: SshAccess;
 }
 
-export interface Profile {
+export interface Profile extends ReturnType<typeof parseConnections> {
+  schemaVersion: 1 | 2;
   name: string;
   path: string;
-  servers: Record<string, Server>;
-  serverSources: Record<string, Record<string, FieldValue>>;
   fieldSources: Record<string, FieldValue>;
   credentialsFile: string;
-  grafana: GrafanaAccess | null;
-  kubernetes: KubernetesAccess | null;
   namespaceScope: NamespaceScope;
   repositoryRoots: string[];
   journalDirectory: string;
+  warnings: ConfigWarning[];
+}
+
+export interface ParseProfileOptions {
+  documentMissing?: boolean;
+  isLegacy?: boolean;
 }
 
 export function defaultJournalDirectory(profilePath: string): string {
   return join(dirname(profilePath), 'journal');
+}
+
+function ownSource(raw: unknown, key: string): 'file' | 'default' {
+  return isPlainObject(raw) && Object.hasOwn(raw, key) && raw[key] !== undefined ? 'file' : 'default';
 }
 
 export function parseProfile(
@@ -62,58 +58,53 @@ export function parseProfile(
   name: string,
   path: string,
   credentialsFile: string,
+  options: ParseProfileOptions = {},
 ): Profile {
   const location = `профиле ${name} (${path})`;
-  const { servers, sources } = parseServers(raw.servers, path);
-  const grafana = legacyGrafana(raw.grafana, name, path, credentialsFile);
-  const kubernetes = legacyKubernetes(raw.kubernetes, name, path);
+  const rootDefaults = options.isLegacy && raw.schemaVersion !== 2;
+  const parsed = profileRootSchema.safeParse(rootDefaults ? { grafana: {}, kubernetes: {}, ...raw } : raw);
+  if (!parsed.success) profileIssue(parsed.error.issues[0]!, location);
+  const data = parsed.data;
+  const schemaVersion = data.schemaVersion ?? 1;
+  const grafanaFile = rootDefaults ? join(homedir(), '.tt-stand', '.grafana-ro') : credentialsFile;
+  const access = parseConnections(data, raw, path, grafanaFile);
   const namespaceScope =
-    raw.namespaceScope === undefined ? null : parseScope(raw.namespaceScope, 'namespaceScope', location);
-  const repositoryRoots =
-    raw.repositoryRoots === undefined
-      ? []
-      : expectStringList(raw.repositoryRoots, 'repositoryRoots', location).map(normalizePath);
-  const journal = expectTable(raw.journal, 'journal', location) ?? {};
-  const directory =
-    journal.directory === undefined
-      ? defaultJournalDirectory(path)
-      : expectString(journal.directory, 'journal.directory', location);
-  const journalDirectory = normalizePath(directory);
+    data.namespaceScope === undefined ? null : parseScope(data.namespaceScope, 'namespaceScope', location);
+  const repositoryRoots = data.repositoryRoots.map(normalizePath);
+  const journalDirectory = normalizePath(data.journal?.directory ?? defaultJournalDirectory(path));
+  const fieldSources: Record<string, FieldValue> = {
+    namespaceScope: { value: namespaceScope, source: ownSource(raw, 'namespaceScope') },
+    repositoryRoots: { value: repositoryRoots, source: ownSource(raw, 'repositoryRoots') },
+    'journal.directory': { value: journalDirectory, source: ownSource(raw.journal, 'directory') },
+  };
+  for (const { kind, fields } of Object.values(access.connections)) {
+    if (kind !== 'grafana' && kind !== 'kubernetes') continue;
+    for (const [key, value] of Object.entries(fields)) {
+      if (key !== 'kind') fieldSources[`${kind}.${key}`] = value;
+    }
+  }
   return {
+    ...access,
+    schemaVersion,
     name,
     path,
-    servers,
-    serverSources: sources,
     credentialsFile,
-    grafana,
-    kubernetes,
     namespaceScope,
     repositoryRoots,
     journalDirectory,
-    fieldSources: {
-      namespaceScope: { value: namespaceScope, source: raw.namespaceScope === undefined ? 'default' : 'file' },
-      repositoryRoots: { value: repositoryRoots, source: raw.repositoryRoots === undefined ? 'default' : 'file' },
-      'journal.directory': { value: journalDirectory, source: journal.directory === undefined ? 'default' : 'file' },
-    },
+    fieldSources,
+    warnings: collectProfileWarnings(raw, options.documentMissing === true, options.isLegacy === true, schemaVersion),
   };
 }
 
-function selectServer<Kind extends ServerKind>(
-  profile: Profile,
-  kind: Kind,
-  name: string | null,
-): {
-  name: string;
-  server: Extract<Server, { kind: Kind }>;
-} {
-  const candidates = Object.entries(profile.servers).filter(
-    ([serverName, server]) => server.kind === kind && (name === null || serverName === name),
-  );
+function selectMongo(profile: Profile, name: string | null) {
+  const candidates = Object.entries(profile.mongodb).filter(([serverName]) => name === null || name === serverName);
   if (candidates.length === 0) {
+    const container = profile.schemaVersion === 2 ? 'connections' : 'servers';
     throw new ToolError(
       'profile_incomplete',
-      `В профиле ${profile.name} (${profile.path}) отсутствует требуемый сервер вида ${kind}. ` +
-        'Укажите сервер этого вида через --server или добавьте его в servers.',
+      `В профиле ${profile.name} (${profile.path}) отсутствует требуемый сервер вида mongodb. ` +
+        `Укажите сервер этого вида через --server или добавьте его в ${container}.`,
       null,
       { profile: profile.name },
     );
@@ -121,22 +112,26 @@ function selectServer<Kind extends ServerKind>(
   if (candidates.length > 1) {
     throw new ToolError(
       'profile_ambiguous',
-      `В профиле ${profile.name} несколько серверов вида ${kind}. Укажите --server. ` +
+      `В профиле ${profile.name} несколько серверов вида mongodb. Укажите --server. ` +
         `Доступные имена ${candidates.map(([serverName]) => serverName).join(', ')}.`,
       null,
       { profile: profile.name },
     );
   }
   const [serverName, server] = candidates[0]!;
-  return { name: serverName, server: server as Extract<Server, { kind: Kind }> };
+  return { name: serverName, server };
+}
+
+function sectionLabel(profile: Profile, kind: ConnectionKind): string {
+  return profile.schemaVersion === 2 ? `connections.<имя> (kind: ${kind})` : kind;
 }
 
 export function requireGrafana(profile: Profile): GrafanaAccess {
   if (profile.grafana === null) {
     throw new ToolError(
       'profile_incomplete',
-      `В профиле ${profile.name} нет доступа к Grafana. Раздел grafana отсутствует в ${profile.path}. ` +
-        'Допишите раздел или выберите другой профиль.',
+      `В профиле ${profile.name} нет доступа к Grafana. Раздел ${sectionLabel(profile, 'grafana')} отсутствует ` +
+        `в ${profile.path}. Допишите раздел или выберите другой профиль.`,
       null,
       { profile: profile.name },
     );
@@ -148,8 +143,8 @@ export function requireKubernetes(profile: Profile): KubernetesAccess {
   if (profile.kubernetes === null) {
     throw new ToolError(
       'profile_incomplete',
-      `В профиле ${profile.name} нет доступа к кластеру. Раздел kubernetes отсутствует в ${profile.path}. ` +
-        'Допишите раздел или выберите другой профиль.',
+      `В профиле ${profile.name} нет доступа к кластеру. Раздел ${sectionLabel(profile, 'kubernetes')} отсутствует ` +
+        `в ${profile.path}. Допишите раздел или выберите другой профиль.`,
       null,
       { profile: profile.name },
     );
@@ -160,37 +155,21 @@ export function requireKubernetes(profile: Profile): KubernetesAccess {
 function requiredString(value: string | null, serverName: string, field: string, profile: Profile): string {
   if (value !== null && value.length > 0) return value;
   const flag = field === 'defaultDatabase' ? ' либо --database' : '';
+  const container = profile.schemaVersion === 2 ? 'connections' : 'servers';
   throw new ToolError(
     'profile_incomplete',
-    `Заполните servers.${serverName}.${field} в профиле ${profile.name} (${profile.path})${flag}.`,
+    `Заполните ${container}.${serverName}.${field} в профиле ${profile.name} (${profile.path})${flag}.`,
     null,
     { profile: profile.name },
   );
 }
 
-export function requireMongo(
-  profile: Profile,
-  serverName: string | null = null,
-  database: string | null = null,
-  fallbackDatabase: string | null = null,
-): MongoAccess {
-  const selected = selectServer(profile, 'mongodb', serverName);
-  const server = selected.server;
-  const sshServerName = requiredString(server.sshServer, selected.name, 'sshServer', profile);
-  const ssh = selectServer(profile, 'ssh', sshServerName).server;
+function legacySsh(profile: Profile, name: string, reference: string | null) {
+  const sshServerName = requiredString(reference, name, 'sshServer', profile);
+  const ssh = profile.servers[sshServerName];
+  if (ssh?.kind !== 'ssh') throw new ToolError('config_invalid', 'Укажите сервер SSH из этого профиля.');
   return {
-    profileName: profile.name,
-    serverName: selected.name,
-    database: requiredString(
-      database ?? server.defaultDatabase ?? fallbackDatabase,
-      selected.name,
-      'defaultDatabase',
-      profile,
-    ),
-    uri: requiredString(server.uri, selected.name, 'uri', profile),
-    credentialsFile: profile.credentialsFile,
     sshServerName,
-    timeoutSeconds: server.timeoutSeconds,
     ssh: {
       host: requiredString(ssh.host, sshServerName, 'host', profile),
       port: ssh.port,
@@ -202,19 +181,53 @@ export function requireMongo(
   };
 }
 
+export function requireMongo(
+  profile: Profile,
+  serverName: string | null = null,
+  database: string | null = null,
+  fallbackDatabase: string | null = null,
+): MongoAccess {
+  const { name, server } = selectMongo(profile, serverName);
+  return {
+    ...('sshServer' in server ? legacySsh(profile, name, server.sshServer) : { ssh: server.ssh }),
+    profileName: profile.name,
+    serverName: name,
+    database: requiredString(database ?? server.defaultDatabase ?? fallbackDatabase, name, 'defaultDatabase', profile),
+    uri: requiredString(server.uri, name, 'uri', profile),
+    credentialsFile: profile.credentialsFile,
+    timeoutSeconds: server.timeoutSeconds,
+  };
+}
+
 export function defaultCredentialsFilePath(profileDirectory: string): string {
   return join(profileDirectory, 'credentials.json');
 }
 
 function toDisplayPath(path: string): string {
   const home = homedir();
-  return path.startsWith(home) ? `~${path.slice(home.length).replaceAll('\\', '/')}` : path;
+  const rel = relative(home, path);
+  if (rel === '') return '~';
+  if (!rel.startsWith('..') && !isAbsolute(rel)) {
+    return `~/${rel.replaceAll('\\', '/')}`;
+  }
+  return path;
 }
 
 export function buildProfileTemplate(profileDirectory: string): string {
   const template = {
-    grafana: { credentialsFile: toDisplayPath(defaultCredentialsFilePath(profileDirectory)) },
-    kubernetes: { kubeconfig: '~/.kube/config' },
+    schemaVersion: 2,
+    connections: {
+      grafana: {
+        kind: 'grafana',
+        description: '',
+        logsTransport: 'auto',
+      },
+      kubernetes: {
+        kind: 'kubernetes',
+        description: '',
+        kubeconfig: '~/.kube/config',
+      },
+    },
     repositoryRoots: [],
     journal: { directory: toDisplayPath(join(profileDirectory, 'journal')) },
   };
