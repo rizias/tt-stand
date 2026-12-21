@@ -5,6 +5,8 @@
 
 ## [Не выпущено]
 
+## [0.5.0] — 2026-12-21
+
 ### Добавлено
 
 - Схема `schemaVersion: 2` (`connections`) для `profile.json` и зеркального `credentials.json`: подключения `grafana`, `kubernetes` и `mongodb` с необязательными `description` и вложенным `ssh`, секретами в `connections.<имя>` (включая `ssh.passphrase`), правами `0600` на POSIX, строгой проверкой корня v2 и полной совместимостью со старыми файлами версии 1 без миграции.
